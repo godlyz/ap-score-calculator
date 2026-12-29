@@ -12,3 +12,15 @@ pages_build_output_dir = "dist"
 
 [vars]
 SITE_ORIGIN = "https://apscorecalculator.store"
+
+# First-party measurement storage (shipsite_events) for POST /api/_site/events.
+# Never use BILLING_DB, a preview database, or another site's database for events.
+# database_id is the sanctioned placeholder: the Shipsite deploy agent resolves
+# it to the real "ap-score-calculator-events" database in the owner's account
+# (finding it first, else creating it). Keep this binding; never remove it to
+# get a deploy through.
+[[d1_databases]]
+binding = "DB"
+database_name = "ap-score-calculator-events"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
