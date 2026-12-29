@@ -17,6 +17,64 @@ function absoluteUrl(path) {
   return `${siteOrigin}${path}`;
 }
 
+// Shipsite public analytics ids for this site (supplied with the Change). This
+// repository manages no lib/site-config.json and no settings API: the tags are
+// baked into the build, the loader data attributes below, and the production CSP.
+export const analyticsTags = {
+  plausible: {
+    src: 'https://plausible.shipsolo.io/js/script.js',
+    domain: 'apscorecalculator.store'
+  }
+};
+
+// Privacy mode for measurement. "aggregate" (the plan default for a site without a
+// consent control) sends anonymous counts only: no visit id, no cookies, no browser
+// storage. The loaders activate on the production host only and never depend on the
+// events API or the database being reachable.
+const analyticsMode = 'aggregate';
+const eventsEndpoint = '/api/_site/events';
+
+const EVENT_VERSION_PATTERN = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const DEPLOYMENT_COMMIT_PATTERN = /^[0-9a-f]{40}$/;
+
+// First-party build marker: keep the deployed build's validated site_version_id when
+// env.SHIPSITE_EVENT_VERSION provides one; otherwise use the immutable 40-hex
+// lowercase deployment commit as props.site_commit_sha. Omitted entirely when the
+// build has neither — never inferred from time, branch, or request data.
+export function eventBuildMarker() {
+  const version = process.env.SHIPSITE_EVENT_VERSION;
+  if (version && EVENT_VERSION_PATTERN.test(version)) {
+    return { siteVersionId: version };
+  }
+  const commit = (process.env.CF_PAGES_COMMIT_SHA || process.env.CI_COMMIT_SHA || '').toLowerCase();
+  if (commit && DEPLOYMENT_COMMIT_PATTERN.test(commit)) {
+    return { siteCommitSha: commit };
+  }
+  return {};
+}
+
+function analyticsScriptTag() {
+  const marker = eventBuildMarker();
+  const productionHost = new URL(siteOrigin).hostname;
+  const attrs = [
+    'src="/assets/analytics.js?v=v8-analytics-1"',
+    'defer',
+    'data-shipsite-analytics',
+    `data-mode="${analyticsMode}"`,
+    `data-production-host="${escapeHtml(productionHost)}"`,
+    `data-endpoint="${eventsEndpoint}"`
+  ];
+  if (analyticsTags.plausible?.src && analyticsTags.plausible?.domain) {
+    attrs.push(`data-plausible-src="${escapeHtml(analyticsTags.plausible.src)}"`);
+    attrs.push(`data-plausible-domain="${escapeHtml(analyticsTags.plausible.domain)}"`);
+  }
+  if (analyticsTags.gtm) attrs.push(`data-gtm-id="${escapeHtml(analyticsTags.gtm)}"`);
+  if (analyticsTags.cloudflare) attrs.push(`data-cf-beacon-token="${escapeHtml(analyticsTags.cloudflare)}"`);
+  if (marker.siteVersionId) attrs.push(`data-site-version-id="${escapeHtml(marker.siteVersionId)}"`);
+  else if (marker.siteCommitSha) attrs.push(`data-site-commit-sha="${escapeHtml(marker.siteCommitSha)}"`);
+  return `<script ${attrs.join(' ')}></script>`;
+}
+
 function pageShell({ title, description, path, body, schema = [], nav = 'default' }) {
   const canonical = absoluteUrl(path);
   const schemaTags = schema.map((item) => `<script type="application/ld+json">${JSON.stringify(item)}</script>`).join('\n  ');
@@ -41,6 +99,7 @@ function pageShell({ title, description, path, body, schema = [], nav = 'default
   <link rel="stylesheet" href="/assets/styles.css?v=v8-seo-hardening">
   ${schemaTags}
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-8YKL96LGT4"></script>
+  ${analyticsScriptTag()}
 </head>
 <body>
   ${siteHeader(nav, path)}

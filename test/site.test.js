@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { sitePages } from '../src/site.js';
+import { analyticsTags, eventBuildMarker, sitePages } from '../src/site.js';
 import { subjects } from '../src/scoreEngine.js';
 
 test('static site renders hub plus all nine subject pages and legal/contact pages', () => {
@@ -356,4 +356,67 @@ test('v7 every subject page includes actionable target-gap study-plan labels', (
     assert.match(page.html, /8-week plan/);
     assert.doesNotMatch(page.html, /the same section is both weakest and strongest/i);
   }
+});
+
+test('v8 production pages ship the shipsite analytics loader with plausible tags and the events endpoint', () => {
+  for (const page of sitePages()) {
+    assert.match(page.html, /<script src="\/assets\/analytics\.js\?v=v8-analytics-1" defer data-shipsite-analytics/);
+    assert.match(page.html, /data-mode="aggregate"/);
+    assert.match(page.html, /data-endpoint="\/api\/_site\/events"/);
+    assert.match(page.html, /data-plausible-src="https:\/\/plausible\.shipsolo\.io\/js\/script\.js"/);
+    assert.match(page.html, /data-plausible-domain="apscorecalculator\.store"/);
+    assert.doesNotMatch(page.html, /data-gtm-id=|data-cf-beacon-token=/);
+    assert.equal((page.html.match(/googletagmanager\.com\/gtag\/js/g) || []).length, 1);
+  }
+});
+
+test('v8 site code reads Shipsite analyticsTags into the loader data lines', () => {
+  assert.deepEqual(analyticsTags, {
+    plausible: { src: 'https://plausible.shipsolo.io/js/script.js', domain: 'apscorecalculator.store' }
+  });
+  const home = sitePages().find((page) => page.path === 'index.html');
+  assert.match(home.html, /data-plausible-src="https:\/\/plausible\.shipsolo\.io\/js\/script\.js" data-plausible-domain="apscorecalculator\.store"/);
+});
+
+test('v8 production CSP allows the plausible script host, its reporting host, and the same-origin events endpoint', () => {
+  const headers = readFileSync(new URL('../dist/_headers', import.meta.url), 'utf8');
+  const policy = headers.match(/Content-Security-Policy: ([^\n]+)/);
+  assert(policy, 'missing Content-Security-Policy header');
+  assert.match(policy[1], /script-src [^;\n]*https:\/\/plausible\.shipsolo\.io/);
+  assert.match(policy[1], /connect-src [^;\n]*'self'/);
+  assert.match(policy[1], /connect-src [^;\n]*https:\/\/plausible\.shipsolo\.io/);
+  assert.match(policy[1], /script-src [^;\n]*https:\/\/www\.googletagmanager\.com/);
+});
+
+test('v8 analytics runtime keeps GA4 single-init, production-only loading, and aggregate privacy', () => {
+  const analytics = readFileSync(new URL('../dist/assets/analytics.js', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../dist/assets/app.js', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(analytics, /gtag\('config'|\/gtag\/js/);
+  assert.equal((app.match(/gtag\('config','G-8YKL96LGT4'\)/g) || []).length, 1);
+  assert.match(analytics, /document\.createElement\('script'\)/);
+  assert.match(analytics, /plausibleSrc/);
+  assert.match(analytics, /isProduction/);
+  assert.match(analytics, /mode === 'none'/);
+  assert.match(analytics, /__shipsiteEvents/);
+  assert.match(analytics, /sendBeacon/);
+  assert.match(analytics, /shipsite:analytics-consent/);
+  assert.doesNotMatch(analytics, /localStorage|document\.cookie/);
+});
+
+test('v8 build marker is first-party: validated deployment version or 40-hex commit, otherwise omitted', () => {
+  const marker = eventBuildMarker();
+  for (const page of sitePages()) {
+    if (marker.siteVersionId) {
+      assert.match(page.html, new RegExp(`data-site-version-id="${marker.siteVersionId}"`));
+      assert.doesNotMatch(page.html, /data-site-commit-sha=/);
+    } else if (marker.siteCommitSha) {
+      assert.match(page.html, new RegExp(`data-site-commit-sha="${marker.siteCommitSha}"`));
+      assert.doesNotMatch(page.html, /data-site-version-id=/);
+    } else {
+      assert.doesNotMatch(page.html, /data-site-version-id=|data-site-commit-sha=/);
+    }
+  }
+  assert.equal(marker.siteVersionId && marker.siteCommitSha, undefined);
+  assert.doesNotMatch(eventBuildMarker.toString(), /Date\.now|new Date|process\.argv|headers\.get/);
 });
