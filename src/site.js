@@ -46,6 +46,7 @@ function pageShell({ title, description, path, body, schema = [], nav = 'default
   ${siteHeader(nav, path)}
   <main>${body}</main>
   ${siteFooter()}
+  <script src="/assets/build-marker.js?v=${escapeHtml(process.env.SHIPSITE_EVENT_VERSION || 'none')}"></script>
   <script type="module" src="/assets/app.js?v=v8-seo-hardening"></script>
 </body>
 </html>`;
