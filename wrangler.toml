@@ -12,3 +12,11 @@ pages_build_output_dir = "dist"
 
 [vars]
 SITE_ORIGIN = "https://apscorecalculator.store"
+
+# Dedicated D1 database for first-party site events (shipsite_events).
+# database_id is a placeholder: the deploy agent finds or creates the database
+# named "ap-score-calculator-events" in the owner's account and fills the real id.
+[[d1_databases]]
+binding = "DB"
+database_name = "ap-score-calculator-events"
+database_id = "00000000-0000-0000-0000-000000000000"
