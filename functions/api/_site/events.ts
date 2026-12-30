@@ -18,7 +18,8 @@ interface EventContext {
 
 interface D1Binding {
   prepare(query: string): {
-    bind(...values: unknown[]): { run(): Promise<unknown> };\  };
+    bind(...values: unknown[]): { run(): Promise<unknown> };
+  };
 }
 
 // Browser-allowed event names: page_view plus the plan's key client events.
