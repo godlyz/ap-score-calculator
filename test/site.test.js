@@ -357,3 +357,149 @@ test('v7 every subject page includes actionable target-gap study-plan labels', (
     assert.doesNotMatch(page.html, /the same section is both weakest and strongest/i);
   }
 });
+
+test('analytics kit keeps GA4 single-init and hardcodes production fallback ids without settings requests', () => {
+  const analytics = readFileSync(new URL('../src/analytics.js', import.meta.url), 'utf8');
+
+  // The kit never loads a second GA4 tag: the shell's static gtag/js tag stays the only initializer.
+  // Ids are hardcoded in static code, so failing settings requests cannot break or duplicate init.
+  assert.doesNotMatch(analytics, /googletagmanager\.com/);
+  assert.match(analytics, /G-8YKL96LGT4/);
+  assert.equal((analytics.match(/fetch\(/g) || []).length, 1, 'the kit fetches only the first-party event endpoint');
+
+  // Plausible loads only from the supplied src/data-domain via document.createElement('script');
+  // the Cloudflare beacon loader stays token-gated (no token supplied: nothing loads).
+  assert.match(analytics, /https:\/\/plausible\.shipsolo\.io\/js\/script\.js/);
+  assert.match(analytics, /apscorecalculator\.store/);
+  assert.match(analytics, /document\.createElement\('script'\)/);
+  assert.match(analytics, /data-domain/);
+  assert.match(analytics, /static\.cloudflareinsights\.com\/beacon\.min\.js/);
+  assert.match(analytics, /shipsite:analytics-consent/);
+});
+
+test('page shell initializes GA4 exactly once per generated page and keeps existing tags untouched', () => {
+  for (const page of sitePages()) {
+    const matches = page.html.match(/googletagmanager\.com\/gtag\/js\?id=G-8YKL96LGT4/g) || [];
+    assert.equal(matches.length, 1, `${page.path} must initialize GA4 exactly once`);
+  }
+});
+
+test('page_view is reported only when it happens, through the one shared helper', () => {
+  const analytics = readFileSync(new URL('../src/analytics.js', import.meta.url), 'utf8');
+
+  assert.match(analytics, /export function track\(/);
+  assert.match(analytics, /function sendPageView\(\) \{\s*if \(pageViewSent\) return;/);
+  assert.match(analytics, /track\('page_view'/);
+  assert.match(analytics, /visibilitychange/);
+});
+
+test('events Function keeps server markers trusted and refuses server-only event names', () => {
+  const eventsFn = readFileSync(new URL('../functions/api/_site/events.ts', import.meta.url), 'utf8');
+
+  // The stored first-party marker comes from env.SHIPSITE_EVENT_VERSION (the trusted deployment);
+  // client-claimed site_version_id / site_commit_sha are stripped before storage.
+  assert.match(eventsFn, /SHIPSITE_EVENT_VERSION/);
+  assert.match(eventsFn, /site_version_id/);
+  assert.match(eventsFn, /site_commit_sha/);
+
+  // Server-only funnel events are written by the Worker itself (evs_ ids) and the browser route
+  // refuses them with 400; browser rows use evt_ ids.
+  assert.match(eventsFn, /checkout_started/);
+  assert.match(eventsFn, /evs_/);
+  assert.match(eventsFn, /evt_/);
+  assert.match(eventsFn, /400/);
+});
+
+test('local replay: trusted build marker stored, absent marker omitted, forged client commit cannot label events', async () => {
+  const previous = {
+    window: globalThis.window,
+    location: globalThis.location,
+    sessionStorage: globalThis.sessionStorage,
+    fetch: globalThis.fetch
+  };
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const posts = [];
+  const gtagCalls = [];
+  let storageTouches = 0;
+
+  globalThis.window = { gtag: (...args) => gtagCalls.push(args) };
+  globalThis.location = {
+    hostname: 'apscorecalculator.store',
+    pathname: '/apush-score-calculator/',
+    href: 'https://apscorecalculator.store/apush-score-calculator/'
+  };
+  globalThis.sessionStorage = {
+    getItem: () => { storageTouches += 1; return null; },
+    setItem: () => { storageTouches += 1; }
+  };
+  globalThis.fetch = async (url, init) => {
+    posts.push({ url, body: init && init.body });
+    return { ok: true, status: 201 };
+  };
+  try {
+    Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true, writable: true });
+  } catch {
+    // A native Node navigator has no sendBeacon either, so the kit still uses the keepalive fetch path.
+  }
+
+  try {
+    // Import after the stubs so the replay exercises the real kit locally, with no production traffic.
+    const { track } = await import('../src/analytics.js');
+
+    // 1) Trusted deployed build: the payload carries the build's validated site_version_id.
+    window.__SHIPSITE_BUILD__ = { site_version_id: 'sh-build-2026-05-09' };
+    track('page_view', { entrance: true });
+    let body = JSON.parse(posts[posts.length - 1].body);
+    assert.equal(posts[posts.length - 1].url, '/api/_site/events');
+    assert.equal(body.name, 'page_view');
+    assert.equal(body.path, '/apush-score-calculator/');
+    assert.equal(body.props.site_version_id, 'sh-build-2026-05-09');
+    assert.equal(body.props.entrance, true);
+    assert.equal(body.sid, ''); // aggregate mode: no visit id, nothing kept in the browser
+
+    // 2) Otherwise the deployed build's immutable 40-hex lowercase commit is the marker.
+    const commit = 'a1b2c3d4e5f60718a9b0c1d2e3f405162738495a';
+    window.__SHIPSITE_BUILD__ = { site_commit_sha: commit };
+    track('task_complete', {});
+    body = JSON.parse(posts[posts.length - 1].body);
+    assert.equal(body.props.site_commit_sha, commit);
+    assert.equal(body.props.site_version_id, undefined);
+
+    // 3) Without a trusted build marker, no first-party marker is sent at all.
+    window.__SHIPSITE_BUILD__ = undefined;
+    track('page_view', {});
+    body = JSON.parse(posts[posts.length - 1].body);
+    assert.equal(body.props.site_version_id, undefined);
+    assert.equal(body.props.site_commit_sha, undefined);
+
+    // 4) A forged client commit cannot label the event, with or without a trusted marker.
+    track('page_view', { site_commit_sha: 'f'.repeat(40), site_version_id: 'forged-by-page' });
+    body = JSON.parse(posts[posts.length - 1].body);
+    assert.equal(body.props.site_commit_sha, undefined);
+    assert.equal(body.props.site_version_id, undefined);
+
+    window.__SHIPSITE_BUILD__ = { site_version_id: 'sh-build-2026-05-09' };
+    track('page_view', { site_commit_sha: 'f'.repeat(40) });
+    body = JSON.parse(posts[posts.length - 1].body);
+    assert.equal(body.props.site_version_id, 'sh-build-2026-05-09');
+    assert.equal(body.props.site_commit_sha, undefined);
+
+    // 5) Vendors stay silent before consent, and aggregate mode never touches session storage.
+    assert.equal(gtagCalls.length, 0);
+    assert.equal(storageTouches, 0);
+
+    // 6) The page helper never reports server-only events.
+    const postsBefore = posts.length;
+    track('checkout_started', { plan_id: 'pro' });
+    track('purchase', { plan: 'pro', amount_usd: 9 });
+    assert.equal(posts.length, postsBefore);
+    assert.equal(window.__shipsiteEvents[window.__shipsiteEvents.length - 1].name, 'page_view');
+  } finally {
+    if (previous.window === undefined) delete globalThis.window; else globalThis.window = previous.window;
+    if (previous.location === undefined) delete globalThis.location; else globalThis.location = previous.location;
+    if (previous.sessionStorage === undefined) delete globalThis.sessionStorage; else globalThis.sessionStorage = previous.sessionStorage;
+    if (previous.fetch === undefined) delete globalThis.fetch; else globalThis.fetch = previous.fetch;
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
+    else delete globalThis.navigator;
+  }
+});
