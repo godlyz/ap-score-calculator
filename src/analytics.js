@@ -75,13 +75,16 @@ export function track(name, props = {}) {
   if (isProduction && measurementAllowed) {
     try { if (typeof window.gtag === 'function') window.gtag('event', name, props); } catch (e) {}
     try { if (typeof window.plausible === 'function') window.plausible(name, { props }); } catch (e) {}
-    try { if (typeof window.clarity === 'function') { window.clarity('event', name); window.clarity('set', 'funnel_step', name); } catch (e) {}
+    try { if (typeof window.clarity === 'function') { window.clarity('event', name); window.clarity('set', 'funnel_step', name); } } catch (e) {}
   }
-  // Preserve the first-party build marker from the deployed build only (never client-invented).
+  // Preserve the first-party build marker from the deployed build only (never client-invented):
+  // strip any client-claimed markers first, then re-apply only the build's own trusted values.
   const marker = window.__SHIPSITE_BUILD__ || {};
   const eventProps = { ...props };
-  if (typeof marker.site_version_id === 'string') eventProps.site_version_id = marker.site_version_id;
-  if (typeof marker.site_commit_sha === 'string') eventProps.site_commit_sha = marker.site_commit_sha;
+  delete eventProps.site_version_id;
+  delete eventProps.site_commit_sha;
+  if (typeof marker.site_version_id === 'string' && marker.site_version_id) eventProps.site_version_id = marker.site_version_id;
+  if (typeof marker.site_commit_sha === 'string' && /^[0-9a-f]{40}$/.test(marker.site_commit_sha)) eventProps.site_commit_sha = marker.site_commit_sha;
   const body = { name, path: location.pathname, props: eventProps, sid: measurementAllowed ? (sessionStorage.getItem('shipsite_sid') || '') : '' };
   const payload = JSON.stringify(body);
   try {
