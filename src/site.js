@@ -1,6 +1,19 @@
 import { buildStudyPlan, calculateScore, conversionRows, maxComposite, subjects } from './scoreEngine.js';
 
 export const siteOrigin = (process.env.SITE_ORIGIN || 'https://apscorecalculator.store').replace(/\/$/, '');
+
+// First-party measurement tags (Shipsite analytics ids, inlined in site code; no site_settings reads, no seeding or database access).
+export const analyticsTags = {
+  clarity: '101yeq5gear',
+  plausible: { src: 'https://plausible.shipsolo.io/js/script.js', domain: 'apscorecalculator.store' }
+};
+
+// Vendor tag loaders are injected only for the canonical production origin; builds for any other origin stay measurement-free and never depend on API or database availability.
+const productionOrigin = 'https://apscorecalculator.store';
+export const measurementEnabled = siteOrigin === productionOrigin;
+const measurementHeadTag = measurementEnabled
+  ? `\n  <script defer src="/assets/analytics.js?v=v1-measurement" data-shipsite-analytics='${JSON.stringify(analyticsTags)}'></script>`
+  : '';
 const lastUpdated = 'May 9, 2026';
 const trademarkNotice = 'AP® and Advanced Placement® are trademarks registered by College Board. This website is not affiliated with, endorsed by, or sponsored by College Board. College Board is not affiliated with, and does not endorse, this website or calculator. This site provides independent, unofficial score estimates for informational and planning purposes only.';
 
@@ -40,7 +53,7 @@ function pageShell({ title, description, path, body, schema = [], nav = 'default
   <meta name="twitter:description" content="${escapeHtml(description)}">
   <link rel="stylesheet" href="/assets/styles.css?v=v8-seo-hardening">
   ${schemaTags}
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-8YKL96LGT4"></script>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-8YKL96LGT4"></script>${measurementHeadTag}
 </head>
 <body>
   ${siteHeader(nav, path)}
