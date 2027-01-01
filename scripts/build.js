@@ -1,6 +1,49 @@
 import { mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { siteOrigin, sitePages } from '../src/site.js';
+import { siteOrigin, sitePages, analyticsTags, measurementEnabled } from '../src/site.js';
+
+const plausibleOrigin = new URL(analyticsTags.plausible.src).origin;
+const measurementCspHosts = [
+  'https://*.google-analytics.com',
+  'https://*.analytics.google.com',
+  'https://*.googletagmanager.com',
+  'https://www.google.com',
+  'https://*.clarity.ms',
+  'https://cloudflareinsights.com',
+  'https://static.cloudflareinsights.com',
+  plausibleOrigin
+];
+function withMeasurementHosts(directive) {
+  return `${directive} ${measurementCspHosts.join(' ')}`;
+}
+const measurementScriptPolicy = withMeasurementHosts("script-src 'self' https://www.googletagmanager.com");
+const measurementConnectPolicy = withMeasurementHosts("connect-src 'self' https://www.google-analytics.com");
+const cspHeader = `default-src 'self'; ${measurementScriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; ${measurementConnectPolicy}; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests`;
+
+// First-party build marker: env.SHIPSITE_EVENT_VERSION when it validates, else the trusted deployment commit (40-hex lowercase). Omitted when neither is available; never inferred from time, branch, or request.
+function deploymentEventMarker() {
+  const version = String(process.env.SHIPSITE_EVENT_VERSION || '').trim();
+  const commit = String(process.env.CF_PAGES_COMMIT_SHA || '').trim();
+  const versionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(version) ? version.toLowerCase() : '';
+  const commitSha = /^[0-9a-f]{40}$/.test(version) ? version : (/^[0-9a-f]{40}$/.test(commit) ? commit : '');
+  if (versionId) return { site_version_id: versionId };
+  if (commitSha) return { site_commit_sha: commitSha };
+  return {};
+}
+const eventMarker = deploymentEventMarker();
+
+// Production-only vendor loader: Plausible + Microsoft Clarity via document.createElement('script'); the GA4 loader stays untouched. Reads the analyticsTags JSON emitted onto its own script tag, and loads vendors only on the production host.
+const measurementLoader = `(function(){
+"use strict";
+var host=(location&&location.hostname)||'';
+if(host!=='apscorecalculator.store'&&host!=='www.apscorecalculator.store'){return;}
+var el=document.currentScript||document.querySelector('script[data-shipsite-analytics]');
+if(!el){return;}
+var tags={};
+try{tags=JSON.parse(el.getAttribute('data-shipsite-analytics'))||{};}catch(e){tags={};}
+if(tags.plausible&&tags.plausible.src&&tags.plausible.domain&&!window.plausible){var p=document.createElement('script');p.src=tags.plausible.src;p.async=true;p.setAttribute('data-domain',tags.plausible.domain);document.head.appendChild(p);}
+if(tags.clarity&&!window.clarity){window.clarity=window.clarity||function(){(window.clarity.q=window.clarity.q||[]).push(arguments);};var c=document.createElement('script');c.async=true;c.src='https://www.clarity.ms/tag/'+tags.clarity;document.head.appendChild(c);}
+})();`;
 
 const root = new URL('../', import.meta.url).pathname;
 const dist = join(root, 'dist');
@@ -82,7 +125,46 @@ function renderDiagnostics(plan){return plan.diagnostics.map(item=>'<div class="
 function renderGains(plan){return plan.gainOptions.map(option=>'<li><strong>'+esc(option.label)+'</strong><span>'+esc(option.description)+'</span></li>').join('');}
 function renderTimelines(plan){return plan.timelines.map(t=>'<article class="timeline-card" data-study-timeline="'+t.weeks+'"><span>'+t.weeks+' weeks</span><h4>'+esc(t.title)+'</h4><ul>'+t.actions.map(action=>'<li>'+esc(action)+'</li>').join('')+'</ul></article>').join('');}
 function syncStudyPlan(root,subject,values){const doc=root.ownerDocument||document;const panels=[...doc.querySelectorAll('[data-study-plan]')].filter(panel=>{const owner=panel.closest('[data-subject]');return !owner||owner===root||owner.dataset.subject===root.dataset.subject;});for(const panel of panels){const plan=buildStudyPlan(subject.slug,values);const status=panel.querySelector('[data-study-status]');const gap=panel.querySelector('[data-study-gap]');const gapCopy=panel.querySelector('[data-study-gap-copy]');const focusTitle=panel.querySelector('[data-study-focus-title]');const focus=panel.querySelector('[data-study-focus]');const diagnostics=panel.querySelector('[data-study-diagnostics]');const gains=panel.querySelector('[data-study-gains]');const timelines=panel.querySelector('[data-study-timelines]');if(status)status.textContent=plan.status;if(gap)gap.textContent=plan.targetLabel;if(gapCopy)gapCopy.textContent=plan.gapText;if(focusTitle)focusTitle.textContent=plan.weakest.label;if(focus)focus.textContent=plan.focus;if(diagnostics)diagnostics.innerHTML=renderDiagnostics(plan);if(gains)gains.innerHTML=renderGains(plan);if(timelines)timelines.innerHTML=renderTimelines(plan);}}
-function initCalculator(root){const subject=JSON.parse(root.dataset.subject);const inputs=[...root.querySelectorAll('input')];const score=root.querySelector('[data-result-score]');const composite=root.querySelector('[data-result-composite]');const needed=root.querySelector('[data-result-needed]');const explanation=root.querySelector('[data-result-explanation]');const validation=root.querySelector('[data-validation-message]');let adjustments=[];function setValidation(message){if(!validation)return;if(message){validation.hidden=false;validation.textContent=message;}else{validation.hidden=true;validation.textContent='';}}function label(input){return input.closest('label').querySelector('.field-title')?.textContent.trim()||input.previousElementSibling.textContent.trim();}function normalize(input){const max=Number(input.dataset.max);const raw=input.value;if(raw==='')return '';const value=Number(raw);if(!Number.isFinite(value)){setValidation('Please enter a valid number for '+label(input)+'.');input.value='';return '';}const clamped=Math.min(Math.max(Math.round(value),0),max);if(String(clamped)!==raw){input.value=String(clamped);adjustments.push(label(input)+' was adjusted to '+clamped);}return input.value;}function update(){adjustments=[];const values=Object.fromEntries(inputs.map(input=>[input.dataset.key,normalize(input)]));const hasAny=inputs.some(input=>input.value!=='');if(!hasAny){score.textContent='Enter scores';composite.textContent='Estimated Composite Score will appear here.';if(explanation)explanation.textContent='Add your raw points to see the score band, weakest section, and study gap.';needed.innerHTML='';setValidation('');syncDashboard(root,subject,calculateScore(subject.slug,{}));syncStudyPlan(root,subject,{});return;}const result=calculateScore(subject.slug,values);const plan=buildStudyPlan(subject.slug,values);score.textContent=result.predictedScore;composite.textContent='Estimated Composite Score: '+result.composite+' / '+result.maxComposite;if(explanation)explanation.textContent='Next target: '+plan.targetLabel+' · Need '+plan.gapText.replace(/^Your next target is AP \d+\. /,'')+' Best next focus: '+plan.weakest.label+'.';needed.innerHTML=[3,4,5].map(target=>'<li><span>AP '+target+'</span><strong>'+result.needed[target]+'</strong></li>').join('');setValidation(adjustments.length?adjustments.join('; '):'');syncDashboard(root,subject,result);syncStudyPlan(root,subject,values);}inputs.forEach(input=>{input.addEventListener('input',update);input.addEventListener('change',update);});update();requestAnimationFrame(update);setTimeout(update,0);window.addEventListener('pageshow',update);}
+function initCalculator(root){const subject=JSON.parse(root.dataset.subject);const inputs=[...root.querySelectorAll('input')];const score=root.querySelector('[data-result-score]');const composite=root.querySelector('[data-result-composite]');const needed=root.querySelector('[data-result-needed]');const explanation=root.querySelector('[data-result-explanation]');const validation=root.querySelector('[data-validation-message]');let adjustments=[];let taskStarted=false;let taskSettled=false;let taskTimer=0;let taskStartMs=0;function setValidation(message){if(!validation)return;if(message){validation.hidden=false;validation.textContent=message;}else{validation.hidden=true;validation.textContent='';}}function label(input){return input.closest('label').querySelector('.field-title')?.textContent.trim()||input.previousElementSibling.textContent.trim();}function normalize(input){const max=Number(input.dataset.max);const raw=input.value;if(raw==='')return '';const value=Number(raw);if(!Number.isFinite(value)){setValidation('Please enter a valid number for '+label(input)+'.');input.value='';return '';}const clamped=Math.min(Math.max(Math.round(value),0),max);if(String(clamped)!==raw){input.value=String(clamped);adjustments.push(label(input)+' was adjusted to '+clamped);}return input.value;}function update(){adjustments=[];const values=Object.fromEntries(inputs.map(input=>[input.dataset.key,normalize(input)]));const hasAny=inputs.some(input=>input.value!=='');if(!hasAny){score.textContent='Enter scores';composite.textContent='Estimated Composite Score will appear here.';if(explanation)explanation.textContent='Add your raw points to see the score band, weakest section, and study gap.';needed.innerHTML='';setValidation('');syncDashboard(root,subject,calculateScore(subject.slug,{}));syncStudyPlan(root,subject,{});taskStarted=false;taskSettled=false;return;}const result=calculateScore(subject.slug,values);const plan=buildStudyPlan(subject.slug,values);score.textContent=result.predictedScore;composite.textContent='Estimated Composite Score: '+result.composite+' / '+result.maxComposite;if(explanation)explanation.textContent='Next target: '+plan.targetLabel+' · Need '+plan.gapText.replace(/^Your next target is AP \d+\. /,'')+' Best next focus: '+plan.weakest.label+'.';needed.innerHTML=[3,4,5].map(target=>'<li><span>AP '+target+'</span><strong>'+result.needed[target]+'</strong></li>').join('');setValidation(adjustments.length?adjustments.join('; '):'');syncDashboard(root,subject,result);syncStudyPlan(root,subject,values);if(!taskStarted){taskStarted=true;taskSettled=false;taskStartMs=Date.now();track('task_start',{subject:subject.slug});}clearTimeout(taskTimer);taskTimer=setTimeout(function(){if(!taskStarted||taskSettled){return;}taskSettled=true;const failed=validation&&!validation.hidden&&validation.textContent;if(failed){track('task_error',{subject:subject.slug,reason:'invalid_input'});return;}track('task_complete',{subject:subject.slug});},900);}inputs.forEach(input=>{input.addEventListener('input',update);input.addEventListener('change',update);});update();requestAnimationFrame(update);setTimeout(update,0);window.addEventListener('pageshow',update);}
+// Shipsite first-party site_events helper (aggregate mode): one track(), page_view on every view, no sid, nothing kept in the browser to identify a visit, no client-supplied commit claim.
+window.__shipsiteEvents=window.__shipsiteEvents||[];
+var buildMarkers=${JSON.stringify(eventMarker)};
+var __shipsitePath=(location&&location.pathname)||'/';
+var __vendorQueue=[];var __vendorsLive=false;
+function __directForward(name,props){try{if(typeof window.gtag==='function'){window.gtag('event',name,props);}}catch(e){}try{if(typeof window.plausible==='function'){window.plausible(name,{props:props});}}catch(e){}try{if(typeof window.clarity==='function'){window.clarity('event',name);window.clarity('set','funnel_step',name);}}catch(e){}}
+function __forwardVendors(name,props){if(__vendorsLive){__directForward(name,props);}else{__vendorQueue.push([name,props]);}}
+if(document.readyState==='complete'){__vendorsLive=true;}
+window.addEventListener('load',function(){__vendorsLive=true;var q=__vendorQueue.splice(0,__vendorQueue.length);for(var i=0;i<q.length;i++){__directForward(q[i][0],q[i][1]);}});
+function __shortProp(v){return typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,39}$/.test(v)?v:null;}
+function __postEvent(name,path,props){var payload=JSON.stringify({name:name,path:path,props:props,sid:''});try{if(navigator.sendBeacon&&navigator.sendBeacon('/api/_site/events',new Blob([payload],{type:'application/json'}))){return;}}catch(e){}try{fetch('/api/_site/events',{method:'POST',headers:{'Content-Type':'application/json'},body:payload,keepalive:true}).catch(function(){});}catch(e){}}
+var serverOnlyEvents={checkout_started:1,checkout_completed:1,checkout_error:1,checkout_expired:1,payment_failed:1,purchase:1,refund:1,paid_task:1};
+function track(name,props){
+  if(!/^[a-z][a-z0-9_]{1,39}$/.test(name)||serverOnlyEvents[name]){return;}
+  var safe={};
+  if(props){for(var k in props){if(Object.prototype.hasOwnProperty.call(props,k)){var v=props[k];if(typeof v==='number'&&isFinite(v)){safe[k]=v;}else if(typeof v==='boolean'){safe[k]=v;}else if(typeof v==='string'){var sv=__shortProp(v);if(sv){safe[k]=sv;}}}}}
+  if(buildMarkers.site_version_id){safe.site_version_id=buildMarkers.site_version_id;}
+  else if(buildMarkers.site_commit_sha){safe.site_commit_sha=buildMarkers.site_commit_sha;}
+  window.__shipsiteEvents.push({name:name,path:__shipsitePath,at:new Date().toISOString()});
+  __forwardVendors(name,safe);
+  __postEvent(name,__shipsitePath,safe);
+}
+function __pageView(){
+  var props={};
+  var nav=null;try{nav=performance.getEntriesByType('navigation')[0];}catch(e){}
+  var reloaded=!!(nav&&nav.type==='reload');
+  var refHost='';try{if(document.referrer){var u=new URL(document.referrer);if(u.hostname!==location.hostname){refHost=u.hostname;}}}catch(e){}
+  if(!reloaded&&(refHost||!document.referrer)){
+    props.entrance=true;
+    if(refHost){props.referrer=refHost;}
+    try{var qp=new URLSearchParams(location.search);['utm_source','utm_medium','utm_campaign','utm_content'].forEach(function(key){var v=__shortProp(qp.get(key)||'');if(v){props[key]=v;}});}catch(e){}
+  }
+  track('page_view',props);
+}
+__pageView();
+document.addEventListener('click',function(ev){
+  var el=ev.target&&ev.target.closest?ev.target.closest('[data-shipsite-export],a[download]'):null;
+  if(el){track('export',{});}
+},true);
 document.querySelectorAll('[data-calculator]').forEach(initCalculator);
 `;
 
@@ -97,6 +179,9 @@ await mkdir(join(dist, 'assets'), { recursive: true });
 await mkdir(join(dist, 'src'), { recursive: true });
 await writeFile(join(dist, 'assets/styles.css'), styles);
 await writeFile(join(dist, 'assets/app.js'), app);
+if (measurementEnabled) {
+  await writeFile(join(dist, 'assets/analytics.js'), measurementLoader);
+}
 await writeFile(join(dist, 'src/scoreEngine.js'), await readFile(join(root, 'src/scoreEngine.js'), 'utf8'));
 await writeFile(join(dist, 'robots.txt'), `User-agent: *\nAllow: /\nSitemap: ${siteOrigin}/sitemap.xml\n`);
 await writeFile(join(dist, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${pages.filter((page) => page.path.endsWith('index.html') || page.path.endsWith('.html')).map((page) => `  <url><loc>${siteOrigin}/${page.path.replace(/index\.html$/, '')}</loc></url>`).join('\n')}\n</urlset>\n`);
@@ -106,7 +191,7 @@ await writeFile(join(dist, '_headers'), `/*
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://www.googletagmanager.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://www.google-analytics.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
+  Content-Security-Policy: ${cspHeader}
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
