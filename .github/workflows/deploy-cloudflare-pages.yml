@@ -34,6 +34,16 @@ jobs:
           SITE_ORIGIN: https://apscorecalculator.store
         run: npm run check
 
+      - name: Verify measurement CSP hosts in generated headers
+        run: |
+          test -f dist/_headers || { echo 'dist/_headers missing from build output' >&2; exit 1; }
+          hosts='https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://www.google.com https://*.clarity.ms https://cloudflareinsights.com https://static.cloudflareinsights.com https://plausible.shipsolo.io'
+          for host in $hosts; do
+            grep -qF -- "$host" dist/_headers || { echo "Missing measurement CSP host: $host" >&2; exit 1; }
+          done
+          grep -q 'script-src' dist/_headers || { echo 'script-src directive missing from CSP' >&2; exit 1; }
+          grep -q 'connect-src' dist/_headers || { echo 'connect-src directive missing from CSP' >&2; exit 1; }
+
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:
