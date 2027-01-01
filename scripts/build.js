@@ -1,6 +1,7 @@
 import { mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { siteOrigin, sitePages } from '../src/site.js';
+import { withMeasurementHosts } from './csp.js';
 
 const root = new URL('../', import.meta.url).pathname;
 const dist = join(root, 'dist');
@@ -101,13 +102,20 @@ await writeFile(join(dist, 'assets/app.js'), app);
 await writeFile(join(dist, 'src/scoreEngine.js'), await readFile(join(root, 'src/scoreEngine.js'), 'utf8'));
 await writeFile(join(dist, 'robots.txt'), `User-agent: *\nAllow: /\nSitemap: ${siteOrigin}/sitemap.xml\n`);
 await writeFile(join(dist, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${pages.filter((page) => page.path.endsWith('index.html') || page.path.endsWith('.html')).map((page) => `  <url><loc>${siteOrigin}/${page.path.replace(/index\.html$/, '')}</loc></url>`).join('\n')}\n</urlset>\n`);
+// Keep every source the site already shipped, then let the helper guarantee
+// the GA4 / Clarity / Cloudflare beacon / Plausible hosts on connect-src and
+// any script-src (region1.google-analytics.com is covered by the
+// https://*.google-analytics.com wildcard). Nothing is removed.
+const contentSecurityPolicy = withMeasurementHosts(
+  "default-src 'self'; script-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://www.google.com https://*.clarity.ms https://cloudflareinsights.com https://static.cloudflareinsights.com https://plausible.shipsolo.io; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://www.google.com https://*.clarity.ms https://cloudflareinsights.com https://static.cloudflareinsights.com https://plausible.shipsolo.io; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+);
 await writeFile(join(dist, '_headers'), `/*
   Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://www.google.com https://*.clarity.ms https://cloudflareinsights.com https://static.cloudflareinsights.com https://plausible.shipsolo.io; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://www.google.com https://*.clarity.ms https://cloudflareinsights.com https://static.cloudflareinsights.com https://plausible.shipsolo.io; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
+  Content-Security-Policy: ${contentSecurityPolicy}
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
