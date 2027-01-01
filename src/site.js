@@ -46,7 +46,7 @@ function pageShell({ title, description, path, body, schema = [], nav = 'default
   ${siteHeader(nav, path)}
   <main>${body}</main>
   ${siteFooter()}
-  <script type="module" src="/assets/app.js?v=v8-seo-hardening"></script>
+  <script type="module" src="/assets/app.js?v=v9-measurement"></script>
 </body>
 </html>`;
 }
