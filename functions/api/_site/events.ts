@@ -5,20 +5,30 @@
 // of this site's D1 database, and answers 2xx. Refused payloads answer 4xx,
 // never 404.
 //
-// Server-only funnel rows (checkout_started, checkout_completed,
-// checkout_expired, checkout_error, payment_failed, purchase, refund,
-// paid_task) are written only by Worker/payment code with "evs_" + 16
-// lowercase hex ids. A browser claim of those names is refused with 400 and
-// stores nothing: a payment the page reports is no payment.
+// All shared rules — event name validation, the server-only refusal, the
+// first-party build marker, id generation, and the insert itself — live in
+// src/events-markers.js so this endpoint and the server-only writers
+// (checkout_started, purchase, refund, ...) report events exactly the same
+// way. Browser rows use "evt_" + 16 lowercase hex ids; server-only funnel
+// rows use "evs_" ids written only by Worker/payment code and are refused
+// here with 400, storing nothing: a payment the page reports is no payment.
 //
-// Build markers stay first-party: a browser-supplied site_commit_sha is
-// never stored. Rows are stamped with the trusted deployment commit
-// (CF_PAGES_COMMIT_SHA) when available and omitted otherwise — never
-// inferred from time, branch, or the request. The kit's first-party
-// site_version_id prop is preserved as sent.
+// Build markers stay first-party: a browser-supplied site_commit_sha or
+// site_version_id claim is never stored as sent. Rows are stamped from
+// env.SHIPSITE_EVENT_VERSION (the deployed build) or the deployment's
+// immutable 40-hex lowercase commit, and the marker is omitted when neither
+// exists — never inferred from time, branch, or the request.
 //
 // No delete triggers: the 90-day purge is a separate job that requires
 // explicit owner consent and never runs as part of setup.
+
+import {
+  insertEventRow,
+  isServerOnlyEventName,
+  isValidEventName,
+  newBrowserEventId,
+  stampBuildMarker
+} from '../../../src/events-markers.js';
 
 interface D1PreparedStatementLike {
   bind(...values: unknown[]): { run(): Promise<unknown> };
@@ -30,6 +40,7 @@ interface D1DatabaseLike {
 
 interface EventEnv {
   DB?: D1DatabaseLike;
+  SHIPSITE_EVENT_VERSION?: string;
   CF_PAGES_COMMIT_SHA?: string;
   [key: string]: unknown;
 }
@@ -46,19 +57,6 @@ interface EventBody {
   sid?: unknown;
 }
 
-const SERVER_ONLY_EVENT_NAMES = new Set([
-  'checkout_started',
-  'checkout_completed',
-  'checkout_expired',
-  'checkout_error',
-  'payment_failed',
-  'purchase',
-  'refund',
-  'paid_task'
-]);
-
-const EVENT_NAME_PATTERN = /^[a-z][a-z0-9_]{1,39}$/;
-const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const MAX_PATH_LENGTH = 200;
 const MAX_SID_LENGTH = 32;
 const MAX_PROPS_JSON_LENGTH = 1024;
@@ -78,14 +76,6 @@ function jsonResponse(payload: Record<string, unknown>, status: number): Respons
       'cache-control': 'no-store'
     }
   });
-}
-
-function randomHex(length: number): string {
-  const bytes = new Uint8Array(Math.ceil(length / 2));
-  crypto.getRandomValues(bytes);
-  let hex = '';
-  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
-  return hex.slice(0, length);
 }
 
 function pickDatabase(env: EventEnv): D1DatabaseLike | null {
@@ -133,12 +123,6 @@ function rateLimited(key: string): boolean {
   return bucket.count > RATE_LIMIT_MAX_EVENTS;
 }
 
-function trustedCommitSha(env: EventEnv): string | null {
-  // First-party only: the commit of the deployment that is actually running.
-  const commit = typeof env.CF_PAGES_COMMIT_SHA === 'string' ? env.CF_PAGES_COMMIT_SHA.trim().toLowerCase() : '';
-  return COMMIT_SHA_PATTERN.test(commit) ? commit : null;
-}
-
 export const onRequestPost = async (context: EventContext): Promise<Response> => {
   const database = pickDatabase(context.env);
   if (!database) {
@@ -155,11 +139,13 @@ export const onRequestPost = async (context: EventContext): Promise<Response> =>
     return jsonResponse({ error: 'expected a single {name, path, props, sid} event' }, 400);
   }
 
+  // First-party browser names: the plan's key events plus page_view and the
+  // other allowed funnel names. Server-only names are refused below.
   const name = typeof body.name === 'string' ? body.name : '';
-  if (!EVENT_NAME_PATTERN.test(name)) {
+  if (!isValidEventName(name)) {
     return jsonResponse({ error: 'invalid event name' }, 400);
   }
-  if (SERVER_ONLY_EVENT_NAMES.has(name)) {
+  if (isServerOnlyEventName(name)) {
     return jsonResponse({ error: 'server-only event name' }, 400);
   }
 
@@ -183,14 +169,11 @@ export const onRequestPost = async (context: EventContext): Promise<Response> =>
   ) {
     props.probe = 1;
   }
-  // Keep build markers first-party: overwrite any browser-supplied commit
-  // with the trusted deployment commit, or drop the claim when none exists.
-  const commitSha = trustedCommitSha(context.env);
-  if (commitSha) {
-    props.site_commit_sha = commitSha;
-  } else {
-    delete props.site_commit_sha;
-  }
+  // First-party marker only: the shared helper drops every browser-supplied
+  // commit/version claim and stamps the trusted deployment marker, omitting
+  // it entirely when this deployment carries none. A forged client commit
+  // can never label a stored row.
+  stampBuildMarker(props, context.env);
   const propsJson = serializeProps(props);
   if (propsJson === null) {
     return jsonResponse({ error: 'props too large' }, 400);
@@ -208,16 +191,19 @@ export const onRequestPost = async (context: EventContext): Promise<Response> =>
     return jsonResponse({ error: 'rate limited' }, 429);
   }
 
-  const id = `evt_${randomHex(16)}`;
-  const occurredAt = new Date().toISOString();
+  const row = {
+    id: newBrowserEventId(),
+    name,
+    path,
+    props: propsJson,
+    occurredAt: new Date().toISOString(),
+    sid
+  };
   try {
-    await database
-      .prepare('INSERT INTO shipsite_events (id, name, path, props, occurred_at, sid) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
-      .bind(id, name, path, propsJson, occurredAt, sid)
-      .run();
+    await insertEventRow(database, row);
   } catch {
     return jsonResponse({ error: 'event storage failed' }, 503);
   }
 
-  return jsonResponse({ ok: true, id }, 202);
+  return jsonResponse({ ok: true, id: row.id }, 202);
 };
