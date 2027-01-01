@@ -917,8 +917,8 @@ ${hubPlanningSupportSection()}
   ${faqs.map((qa) => `<details><summary>${escapeHtml(qa.q)}</summary><p>${escapeHtml(qa.a)}</p></details>`).join('\n')}
 </section>`;
   return pageShell({
-    title: 'AP Calculator Hub 2026 | All Free AP Score Tools',
-    description: 'Browse every free AP score calculator for 2026 planning. STEM, English, and Social Science subject calculators with gap-to-target guidance, study plans, and transparent unofficial assumptions.',
+    title: 'AP Score Calculator 2026 | Free 1–5 Score Estimate',
+    description: 'Free AP score calculator for 2026: enter practice-test points and instantly get an estimated AP score from 1–5 based on 2026 AP scoring rules. Unofficial planning tool.',
     path: '/ap-score-calculator-2026/',
     body,
     nav: 'hub',

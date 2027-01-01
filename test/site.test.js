@@ -172,6 +172,17 @@ test('hub links to all subject pages with indexable subject matrix and 2026 posi
   assert.doesNotMatch(hub.html, /example\.com/);
 });
 
+test('v8 hub title and meta description target ap score calculator intent', () => {
+  const hub = sitePages().find((page) => page.path === 'ap-score-calculator-2026/index.html');
+
+  assert.match(hub.html, /<title>AP Score Calculator 2026 \| Free 1–5 Score Estimate<\/title>/);
+  assert.match(hub.html, /<meta name="description" content="Free AP score calculator for 2026[^"]*"/);
+  assert.match(hub.html, /Free AP score calculator for 2026: enter practice-test points and instantly get an estimated AP score from 1–5 based on 2026 AP scoring rules/);
+  assert.match(hub.html, /<h1>AP Score Calculator 2026 Hub<\/h1>/);
+  assert.match(hub.html, /<link rel="canonical" href="https:\/\/apscorecalculator\.store\/ap-score-calculator-2026\/"/);
+  assert.match(hub.html, /googletagmanager\.com\/gtag\/js\?id=G-8YKL96LGT4/);
+});
+
 test('built calculator validation copy names adjusted fields and values', () => {
   const app = readFileSync(new URL('../dist/assets/app.js', import.meta.url), 'utf8');
 
