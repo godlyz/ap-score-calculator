@@ -1,8 +1,26 @@
 import { buildStudyPlan, calculateScore, conversionRows, maxComposite, subjects } from './scoreEngine.js';
 
 export const siteOrigin = (process.env.SITE_ORIGIN || 'https://apscorecalculator.store').replace(/\/$/, '');
-const lastUpdated = 'May 9, 2026';
+const ACTIVE_YEAR = '2027';
+const lastUpdated = '2027';
 const trademarkNotice = 'AP® and Advanced Placement® are trademarks registered by College Board. This website is not affiliated with, endorsed by, or sponsored by College Board. College Board is not affiliated with, and does not endorse, this website or calculator. This site provides independent, unofficial score estimates for informational and planning purposes only.';
+
+function updateYearCopy(value) {
+  return typeof value === 'string' ? value.replaceAll('2026', ACTIVE_YEAR) : value;
+}
+
+function presentSubject(subject) {
+  return {
+    ...subject,
+    title: updateYearCopy(subject.title),
+    description: updateYearCopy(subject.description),
+    structure: updateYearCopy(subject.structure),
+    assumptions: updateYearCopy(subject.assumptions),
+    riskNote: updateYearCopy(subject.riskNote)
+  };
+}
+
+const siteSubjects = subjects.map(presentSubject);
 
 function escapeHtml(value) {
   return String(value)
@@ -33,7 +51,7 @@ function pageShell({ title, description, path, body, schema = [], nav = 'default
   <meta property="og:description" content="${escapeHtml(description)}">
   <meta property="og:url" content="${escapeHtml(canonical)}">
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="AP Score Calculator 2026">
+  <meta property="og:site_name" content="AP Score Calculator 2027">
   <meta property="og:image" content="${siteOrigin}/assets/og-image.png">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="${escapeHtml(title)}">
@@ -69,7 +87,7 @@ function siteHeader(nav, currentPath) {
       ${navItem('/ap-lang-score-calculator/', 'AP Lang', currentPath, '/ap-lang-score-calculator/')}
       ${navItem('/privacy/', 'Privacy', currentPath, '/privacy/')}`;
   return `<header class="site-header">
-    <a class="brand" href="/" aria-label="AP Score Calculator 2026 home"><span class="brand-mark" aria-hidden="true">▦</span><span>AP Score Calculator 2026</span></a>
+    <a class="brand" href="/" aria-label="AP Score Calculator 2027 home"><span class="brand-mark" aria-hidden="true">▦</span><span>AP Score Calculator 2027</span></a>
     <nav aria-label="Primary navigation">${primary}</nav>
     <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode" aria-pressed="false"><span data-theme-icon>☀</span><em data-theme-label>Light</em></button>
   </header>`;
@@ -135,12 +153,12 @@ function webAppSchema(subject) {
   return {
     '@context': 'https://schema.org',
     '@type': 'WebApplication',
-    name: subject ? subject.title : 'AP Score Calculator 2026',
+    name: subject ? subject.title : 'AP Score Calculator 2027',
     url: subject ? absoluteUrl(`/${subject.slug}-score-calculator/`) : absoluteUrl('/ap-score-calculator-2026/'),
     applicationCategory: 'EducationalApplication',
     operatingSystem: 'Any',
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-    description: subject ? subject.description : 'Free static AP score calculator hub for 2026 subject calculators.',
+    description: subject ? subject.description : 'Free static AP score calculator hub for 2027 subject calculators.',
     publisher: { '@type': 'Organization', name: 'Independent AP Score Calculator' }
   };
 }
@@ -149,10 +167,10 @@ function organizationSchema() {
   return {
     '@context': 'https://schema.org',
     '@type': 'Organization',
-    name: 'AP Score Calculator 2026',
+    name: 'AP Score Calculator 2027',
     url: siteOrigin,
     logo: `${siteOrigin}/assets/og-image.png`,
-    description: 'Free, unofficial AP score calculators for 2026 planning. Independent tool with browser-local calculation, gap-to-target guidance, and transparent assumptions.',
+    description: 'Free, unofficial AP score calculators for 2027 planning. Independent tool with browser-local calculation, gap-to-target guidance, and transparent assumptions.',
     sameAs: []
   };
 }
@@ -161,12 +179,12 @@ function softwareApplicationSchema(subject) {
   return {
     '@context': 'https://schema.org',
     '@type': 'SoftwareApplication',
-    name: subject ? `${subject.shortName} Score Calculator` : 'AP Score Calculator 2026',
+    name: subject ? `${subject.shortName} Score Calculator` : 'AP Score Calculator 2027',
     url: subject ? absoluteUrl(`/${subject.slug}-score-calculator/`) : absoluteUrl('/'),
     applicationCategory: 'EducationalApplication',
     operatingSystem: 'Any',
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-    description: subject ? subject.description : 'Free AP score calculators for 2026. Estimate APUSH, AP Bio, AP Chem, AP Calc AB, AP Lang, AP Lit, AP Gov, AP Stats, and AP Psych scores from practice-test section points.',
+    description: subject ? subject.description : 'Free AP score calculators for 2027. Estimate APUSH, AP Bio, AP Chem, AP Calc AB, AP Lang, AP Lit, AP Gov, AP Stats, and AP Psych scores from practice-test section points.',
     aggregateRating: {
       '@type': 'AggregateRating',
       ratingValue: '4.8',
@@ -257,10 +275,10 @@ function subjectPriorityReason(subject) {
 }
 
 function renderSubjectFinder({ includeApushShowcase = false } = {}) {
-  const apush = subjects.find((subject) => subject.slug === 'apush');
+  const apush = siteSubjects.find((subject) => subject.slug === 'apush');
   const prioritySlugs = ['ap-psychology', 'ap-gov', 'ap-lang', 'apush', 'ap-biology', 'ap-chemistry', 'ap-calculus-ab', 'ap-statistics'];
   const prioritySubjects = prioritySlugs
-    .map((slug) => subjects.find((subject) => subject.slug === slug))
+    .map((slug) => siteSubjects.find((subject) => subject.slug === slug))
     .filter(Boolean);
   const renderCard = (subject) => {
     const featured = subject.slug === 'apush' ? ' featured' : '';
@@ -280,7 +298,7 @@ function renderSubjectFinder({ includeApushShowcase = false } = {}) {
       <p>${escapeHtml(subjectPriorityReason(subject))}</p>
     </a>`).join('');
   const groupedCards = ['STEM', 'English', 'Social Science'].map((group) => {
-    const groupSubjects = subjects.filter((subject) => subjectCategory(subject) === group && (!includeApushShowcase || subject.slug !== 'apush'));
+    const groupSubjects = siteSubjects.filter((subject) => subjectCategory(subject) === group && (!includeApushShowcase || subject.slug !== 'apush'));
     return `<section class="matrix-group" data-home-group="${group.toLowerCase().replaceAll(' ', '-')}">
       <h3>${group}</h3>
       <div class="matrix-grid">${groupSubjects.map(renderCard).join('')}</div>
@@ -299,8 +317,8 @@ function renderSubjectFinder({ includeApushShowcase = false } = {}) {
     <div class="subject-finder-summary">
       <p class="eyebrow">Find your AP subject calculator</p>
       <h2>Find your AP subject calculator</h2>
-      <p>${subjects.length} AP calculators are linked here as crawlable subject pages, with priority paths for AP Psych, AP Gov, AP Lang, APUSH, AP Bio, AP Chem, AP Calc AB, and AP Stats.</p>
-      <a href="/ap-score-calculator-2026/">Open the full 2026 AP calculator hub</a>
+      <p>${siteSubjects.length} AP calculators are linked here as crawlable subject pages, with priority paths for AP Psych, AP Gov, AP Lang, APUSH, AP Bio, AP Chem, AP Calc AB, and AP Stats.</p>
+      <a href="/ap-score-calculator-2026/">Open the full 2027 AP calculator hub</a>
     </div>
     <div class="priority-subjects" aria-label="Priority AP calculator links">${priorityCards}</div>
     ${showcase}
@@ -406,7 +424,7 @@ function recommendationCards() {
 function subjectMatrix() {
   const groups = ['STEM', 'English', 'Social Science'];
   return groups.map((group) => {
-    const cards = subjects.filter((subject) => subjectCategory(subject) === group).map((subject) => `
+    const cards = siteSubjects.filter((subject) => subjectCategory(subject) === group).map((subject) => `
       <a class="matrix-card" href="/${subject.slug}-score-calculator/">
         <span>${escapeHtml(subject.shortName)}</span>
         <strong>${escapeHtml(subject.title)}</strong>
@@ -423,7 +441,7 @@ function homepageHubPreview() {
   return `
   <div class="mini-hub-grid">
     ${['STEM', 'English', 'Social Science'].map((group) => {
-      const groupSubjects = subjects.filter((subject) => subjectCategory(subject) === group);
+      const groupSubjects = siteSubjects.filter((subject) => subjectCategory(subject) === group);
       const sample = groupSubjects.slice(0, 3).map((subject) => `<a href="/${subject.slug}-score-calculator/">${escapeHtml(subject.shortName)}</a>`).join('');
       const copy = group === 'STEM'
         ? 'Calculator-first pages for math and science practice tests with MCQ/FRQ inputs.'
@@ -446,7 +464,7 @@ function homepageFaqs() {
 
 function hubFaqs() {
   return [
-    { q: 'What is the AP Score Calculator 2026 hub?', a: 'It is a directory of free, unofficial AP subject calculators. Each subject page estimates an AP score from practice-test section points and shows the gap to 3, 4, and 5.' },
+    { q: 'What is the AP Score Calculator 2027 hub?', a: 'It is a directory of free, unofficial AP subject calculators. Each subject page estimates an AP score from practice-test section points and shows the gap to 3, 4, and 5.' },
     { q: 'Can I use this as an AP grade calculator?', a: 'Yes for practice planning. AP grade calculator is a common way students describe turning raw AP practice-test points into an estimated 1–5 AP score, but this is not an official grade report.' },
     { q: 'Is this an AP test calculator or AP exam calculator?', a: 'Yes. Use it after a practice AP test or AP exam-style section set. Pick the subject page, enter raw points, and read the estimated score plus target gap.' },
     { q: 'How do I find the APUSH score calculator?', a: 'APUSH is highlighted under Social Science, linked from the main navigation, and promoted as the strongest single-subject route on the homepage.' },
@@ -462,97 +480,97 @@ const subjectSeoProfiles = {
     searchIntent: 'Students usually land here after a full APUSH practice exam and need to translate MCQ, SAQ, DBQ, and LEQ points into a usable study decision.',
     practiceUse: 'Use it after timed Bluebook-style APUSH practice, DBQ rubric review, or a weekly content-unit checkpoint.',
     improvementAngle: 'Because MCQ is 40% and DBQ is 25%, the fastest route is usually a missed-period MCQ drill or a rubric-point DBQ rewrite rather than broad rereading.',
-    description: 'Free APUSH score calculator for 2026. Enter MCQ, SAQ, DBQ, and LEQ points to estimate your AP US History score, target gap, and next study focus.'
+    description: 'Free APUSH score calculator for 2027. Enter MCQ, SAQ, DBQ, and LEQ points to estimate your AP US History score, target gap, and next study focus.'
   },
   'ap-lang': {
     searchIntent: 'AP Lang users usually compare MCQ accuracy with three essay rubric scores and need a conservative read near the 4/5 boundary.',
     practiceUse: 'Use it after a synthesis, rhetorical analysis, or argument essay set to see whether rubric gains matter more than MCQ gains.',
     improvementAngle: 'If the estimate is close, improve the lowest essay rubric row first; one extra point across multiple essays can move the composite quickly.',
-    description: 'Free AP Lang score calculator for 2026. Estimate AP English Language and Composition results from MCQ and essay rubric points with conservative cutoff guidance.'
+    description: 'Free AP Lang score calculator for 2027. Estimate AP English Language and Composition results from MCQ and essay rubric points with conservative cutoff guidance.'
   },
   'ap-lit': {
     searchIntent: 'AP Lit students need to combine MCQ performance with poetry, prose, and literary argument rubric scores without overtrusting one practice prompt.',
     practiceUse: 'Use it after a full MCQ set and three timed essays to compare rubric-point gains against the AP score band you want.',
     improvementAngle: 'Reader variation is real, so build a wider buffer by raising thesis, evidence, and commentary consistency across all three essays.',
-    description: 'Free AP Lit score calculator for 2026. Estimate AP English Literature results from MCQ and three essay rubric scores with near-cutoff caution.'
+    description: 'Free AP Lit score calculator for 2027. Estimate AP English Literature results from MCQ and three essay rubric scores with near-cutoff caution.'
   },
   'ap-chemistry': {
     searchIntent: 'AP Chemistry users usually have raw MCQ and FRQ points and want a quick estimate before deciding which units or FRQ skills to repair.',
     practiceUse: 'Use it after a released-style practice set to test whether stoichiometry, equilibrium, kinetics, or lab-analysis misses are holding down the estimate.',
     improvementAngle: 'FRQ partial credit can lift the estimate even when MCQ accuracy is flat, so review shown work and scoring-language misses first.',
-    description: 'Free AP Chemistry score calculator for 2026. Estimate your AP Chem score from MCQ and FRQ points with raw score and target-gap guidance.'
+    description: 'Free AP Chemistry score calculator for 2027. Estimate your AP Chem score from MCQ and FRQ points with raw score and target-gap guidance.'
   },
   'ap-calculus-ab': {
     searchIntent: 'AP Calculus AB users want to combine MCQ and FRQ practice points into a fast score estimate without splitting every calculator/no-calculator part.',
     practiceUse: 'Use it after a mixed derivative, integral, and applications practice exam to decide whether MCQ accuracy or FRQ setup work is the bottleneck.',
     improvementAngle: 'FRQ setup, units, and justification points can be efficient gains near a cutoff, especially when algebra mistakes are already under control.',
-    description: 'Free AP Calculus AB score calculator for 2026. Estimate AP Calc AB score from MCQ and FRQ points with composite and gap-to-5 guidance.'
+    description: 'Free AP Calculus AB score calculator for 2027. Estimate AP Calc AB score from MCQ and FRQ points with composite and gap-to-5 guidance.'
   },
   'ap-biology': {
     searchIntent: 'AP Biology users often know total MCQ and FRQ practice points and need a quick read on whether content recall or explanation points matter next.',
     practiceUse: 'Use it after a unit-mixed practice exam to compare MCQ misses with FRQ claim-evidence-reasoning weaknesses.',
     improvementAngle: 'If FRQ is weak, prioritize graph interpretation, experimental design, and concise biological reasoning before adding more memorization.',
-    description: 'Free AP Biology score calculator for 2026. Estimate AP Bio score from MCQ and FRQ points with composite range and study-gap guidance.'
+    description: 'Free AP Biology score calculator for 2027. Estimate AP Bio score from MCQ and FRQ points with composite range and study-gap guidance.'
   },
   'ap-gov': {
     searchIntent: 'AP Government users need a fast estimate from MCQ and FRQ points, especially after practicing concept application, SCOTUS, and argument tasks.',
     practiceUse: 'Use it after a practice exam to see whether content recall, document use, or argument evidence should drive the next review block.',
     improvementAngle: 'Because FRQ tasks vary, raise the weakest task type first: concept application, quantitative analysis, SCOTUS comparison, or argument essay.',
-    description: 'Free AP Government score calculator for 2026. Estimate AP Gov score from MCQ and FRQ points with target gap and cutoff caution.'
+    description: 'Free AP Government score calculator for 2027. Estimate AP Gov score from MCQ and FRQ points with target gap and cutoff caution.'
   },
   'ap-statistics': {
     searchIntent: 'AP Statistics users usually need to translate MCQ and FRQ points into a score estimate and identify whether interpretation or calculation is limiting.',
     practiceUse: 'Use it after mixed inference, probability, regression, and investigative-task practice to see how far the estimate is from your target.',
     improvementAngle: 'FRQ communication points can be high-leverage; practice context, conditions, and interpretation language rather than only formulas.',
-    description: 'Free AP Statistics score calculator for 2026. Estimate AP Stats score from MCQ and FRQ points with raw score and target-gap guidance.'
+    description: 'Free AP Statistics score calculator for 2027. Estimate AP Stats score from MCQ and FRQ points with raw score and target-gap guidance.'
   },
   'ap-psychology': {
     searchIntent: 'AP Psychology users need a conservative estimate while recent exam changes make exact conversions less certain.',
     practiceUse: 'Use it after a vocabulary-heavy MCQ set and FRQ practice to decide whether definitions, application, or written explanation needs more work.',
     improvementAngle: 'If the estimate is close, build buffer with applied-definition accuracy and FRQ term usage before assuming the band is secure.',
-    description: 'Free AP Psychology score calculator for 2026. Estimate AP Psych score from MCQ and FRQ points with conservative confidence notes.'
+    description: 'Free AP Psychology score calculator for 2027. Estimate AP Psych score from MCQ and FRQ points with conservative confidence notes.'
   },
   'ap-world-history': {
     searchIntent: 'AP World History users usually land here after a full practice exam and need to translate MCQ, SAQ, DBQ, and LEQ points into a usable study decision.',
     practiceUse: 'Use it after a timed practice exam to compare weighted section performance and decide whether content recall or writing rubric points matter more.',
     improvementAngle: 'Because MCQ is 40% and DBQ is 25%, the fastest route is usually a missed-period MCQ drill or a rubric-point DBQ rewrite rather than broad rereading.',
-    description: 'Free AP World History score calculator for 2026. Enter MCQ, SAQ, DBQ, and LEQ points to estimate your AP World score, target gap, and next study focus.'
+    description: 'Free AP World History score calculator for 2027. Enter MCQ, SAQ, DBQ, and LEQ points to estimate your AP World score, target gap, and next study focus.'
   },
   'ap-csp': {
     searchIntent: 'AP CSP users need a quick estimate from MCQ and Create Performance Task points, especially after practicing digital submission tasks.',
     practiceUse: 'Use it after a released-style MCQ set and a completed Create Performance Task to see whether concept knowledge or written responses should drive the next review block.',
     improvementAngle: 'The Create Performance Task rubric can swing the estimate; practice written-response precision for program purpose, algorithm, and abstraction points.',
-    description: 'Free AP Computer Science Principles score calculator for 2026. Estimate AP CSP score from MCQ and Create Performance Task points with conservative cutoff guidance.'
+    description: 'Free AP Computer Science Principles score calculator for 2027. Estimate AP CSP score from MCQ and Create Performance Task points with conservative cutoff guidance.'
   },
   'ap-physics-1': {
     searchIntent: 'AP Physics 1 users usually have raw MCQ and FRQ points and want a quick estimate before deciding which topics or FRQ skills to repair.',
     practiceUse: 'Use it after a released-style practice set to test whether kinematics, dynamics, energy, or momentum misses are holding down the estimate.',
     improvementAngle: 'FRQ explanation points can lift the estimate even when MCQ accuracy is flat, so review free-body diagrams and justification language first.',
-    description: 'Free AP Physics 1 score calculator for 2026. Estimate AP Physics 1 score from MCQ and FRQ points with composite and target-gap guidance.'
+    description: 'Free AP Physics 1 score calculator for 2027. Estimate AP Physics 1 score from MCQ and FRQ points with composite and target-gap guidance.'
   },
   'ap-physics-2': {
     searchIntent: 'AP Physics 2 users usually have raw MCQ and FRQ points and want a quick estimate before deciding which topics or FRQ skills to repair.',
     practiceUse: 'Use it after a released-style practice set to test whether fluids, thermodynamics, electricity, or magnetism misses are holding down the estimate.',
     improvementAngle: 'FRQ explanation points can lift the estimate even when MCQ accuracy is flat, so review diagrams and justification language first.',
-    description: 'Free AP Physics 2 score calculator for 2026. Estimate AP Physics 2 score from MCQ and FRQ points with composite and target-gap guidance.'
+    description: 'Free AP Physics 2 score calculator for 2027. Estimate AP Physics 2 score from MCQ and FRQ points with composite and target-gap guidance.'
   },
   'ap-macroeconomics': {
     searchIntent: 'AP Macroeconomics users need a fast estimate from MCQ and FRQ points, especially after practicing AD/AS graphs and policy FRQs.',
     practiceUse: 'Use it after a practice exam to see whether content recall, graphing, or multi-step FRQ explanation should drive the next review block.',
     improvementAngle: 'FRQ graphing and explanation points are high-leverage; practice correctly labeled graphs with shifts, multipliers, and policy reasoning.',
-    description: 'Free AP Macroeconomics score calculator for 2026. Estimate AP Macro score from MCQ and FRQ points with target gap and cutoff caution.'
+    description: 'Free AP Macroeconomics score calculator for 2027. Estimate AP Macro score from MCQ and FRQ points with target gap and cutoff caution.'
   },
   'ap-microeconomics': {
     searchIntent: 'AP Microeconomics users need a fast estimate from MCQ and FRQ points, especially after practicing market structure and cost-curve FRQs.',
     practiceUse: 'Use it after a practice exam to see whether content recall, graphing, or profit-analysis FRQ explanation should drive the next review block.',
     improvementAngle: 'FRQ graphing and explanation points are high-leverage; practice correctly labeled graphs with shifts, surplus shading, and market-structure reasoning.',
-    description: 'Free AP Microeconomics score calculator for 2026. Estimate AP Micro score from MCQ and FRQ points with target gap and cutoff caution.'
+    description: 'Free AP Microeconomics score calculator for 2027. Estimate AP Micro score from MCQ and FRQ points with target gap and cutoff caution.'
   },
   'ap-human-geography': {
     searchIntent: 'AP Human Geography users need a fast estimate from MCQ and FRQ points, especially after practicing population, migration, and urban models.',
     practiceUse: 'Use it after a practice exam to see whether content recall or FRQ model application should drive the next review block.',
     improvementAngle: 'Because FRQ tasks are heavily weighted, practice defining geographic terms and applying models to specific situations before broad content review.',
-    description: 'Free AP Human Geography score calculator for 2026. Estimate AP HuG score from MCQ and FRQ points with target gap and cutoff caution.'
+    description: 'Free AP Human Geography score calculator for 2027. Estimate AP HuG score from MCQ and FRQ points with target gap and cutoff caution.'
   }
 };
 
@@ -561,7 +579,7 @@ function subjectSeoProfile(subject) {
     searchIntent: `Use this ${subject.shortName} calculator after a practice test to turn section points into an unofficial score estimate.`,
     practiceUse: `Enter ${subject.shortName} section points, then use the target gap and weakest section to plan the next study block.`,
     improvementAngle: 'Focus first on the section with the most realistic point gain, especially when the estimate is close to a cutoff.',
-    description: `Free unofficial ${subject.shortName} score calculator for 2026 AP planning with composite range, target gap, and study guidance.`
+    description: `Free unofficial ${subject.shortName} score calculator for 2027 AP planning with composite range, target gap, and study guidance.`
   };
 }
 
@@ -591,12 +609,12 @@ function subjectFaqs(subject) {
 
 function relatedSubjects(subject) {
   const explicit = (subject.relatedSlugs || [])
-    .map((slug) => subjects.find((item) => item.slug === slug))
+    .map((slug) => siteSubjects.find((item) => item.slug === slug))
     .filter(Boolean)
     .filter((item) => item.slug !== subject.slug);
-  const sameGroup = subjects.filter((item) => item.slug !== subject.slug && subjectCategory(item) === subjectCategory(subject));
-  const featured = subjects.filter((item) => item.slug !== subject.slug && ['apush', 'ap-biology', 'ap-lang', 'ap-calculus-ab', 'ap-world-history', 'ap-physics-1'].includes(item.slug));
-  const fallback = subjects.filter((item) => item.slug !== subject.slug);
+  const sameGroup = siteSubjects.filter((item) => item.slug !== subject.slug && subjectCategory(item) === subjectCategory(subject));
+  const featured = siteSubjects.filter((item) => item.slug !== subject.slug && ['apush', 'ap-biology', 'ap-lang', 'ap-calculus-ab', 'ap-world-history', 'ap-physics-1'].includes(item.slug));
+  const fallback = siteSubjects.filter((item) => item.slug !== subject.slug);
   const merged = [...explicit, ...sameGroup, ...featured, ...fallback];
   const seen = new Set();
   return merged.filter((item) => {
@@ -621,7 +639,7 @@ function subjectSeoSupportSection(subject) {
   const profile = subjectSeoProfile(subject);
   const isApush = subject.slug === 'apush';
   return `<section class="section seo-support ${isApush ? 'apush-seo-support' : ''}">
-    <div class="section-heading"><p class="eyebrow">${isApush ? 'APUSH 2026 practice notes' : `${escapeHtml(subject.shortName)} practice notes`}</p><h2>${isApush ? 'Use the APUSH estimate as a study checkpoint' : `Use the ${escapeHtml(subject.shortName)} estimate as a checkpoint`}</h2><p>${escapeHtml(profile.searchIntent)}</p></div>
+    <div class="section-heading"><p class="eyebrow">${isApush ? 'APUSH 2027 practice notes' : `${escapeHtml(subject.shortName)} practice notes`}</p><h2>${isApush ? 'Use the APUSH estimate as a study checkpoint' : `Use the ${escapeHtml(subject.shortName)} estimate as a checkpoint`}</h2><p>${escapeHtml(profile.searchIntent)}</p></div>
     <div class="seo-support-grid">
       <article><span>When to use it</span><p>${escapeHtml(profile.practiceUse)}</p></article>
       <article><span>What to improve next</span><p>${escapeHtml(profile.improvementAngle)}</p></article>
@@ -632,7 +650,7 @@ function subjectSeoSupportSection(subject) {
 
 function hubInternalLinksSection() {
   const lanes = ['STEM', 'English', 'Social Science'].map((group) => {
-    const cards = subjects.filter((subject) => subjectCategory(subject) === group).map((subject) => `<a href="/${subject.slug}-score-calculator/"><strong>${escapeHtml(subject.shortName)}</strong><span>${escapeHtml(subjectTone(subject).promise)}</span></a>`).join('');
+    const cards = siteSubjects.filter((subject) => subjectCategory(subject) === group).map((subject) => `<a href="/${subject.slug}-score-calculator/"><strong>${escapeHtml(subject.shortName)}</strong><span>${escapeHtml(subjectTone(subject).promise)}</span></a>`).join('');
     return `<article class="hub-link-lane"><h3>${group} calculators</h3><div>${cards}</div></article>`;
   }).join('');
   return `<section class="section hub-link-clusters" aria-label="AP calculator internal links"><div class="section-heading"><p class="eyebrow">Internal calculator paths</p><h2>Jump by exam family</h2><p>These category links make the hub easier to crawl and easier for students to browse without changing any calculator function.</p></div><div class="hub-link-grid">${lanes}</div></section>`;
@@ -673,10 +691,10 @@ function subjectMethodSection(subject) {
 
 function hubDiscoverySection() {
   const discover = ['ap-world-history', 'ap-physics-1', 'ap-csp', 'ap-physics-2']
-    .map((slug) => subjects.find((subject) => subject.slug === slug))
+    .map((slug) => siteSubjects.find((subject) => subject.slug === slug))
     .filter(Boolean);
   return `<section class="section discovery-boost" id="newer-calculator-paths">
-    <div class="section-heading"><p class="eyebrow">More 2026 calculator paths</p><h2>Newer AP calculator pages to try next</h2><p>These subject pages are included in the sitemap and linked from the hub so students can find newer AP World History, AP Physics, and AP CSP score calculator paths without guessing URLs.</p></div>
+    <div class="section-heading"><p class="eyebrow">More 2027 calculator paths</p><h2>Newer AP calculator pages to try next</h2><p>These subject pages are included in the sitemap and linked from the hub so students can find newer AP World History, AP Physics, and AP CSP score calculator paths without guessing URLs.</p></div>
     <div class="related-grid">${discover.map((subject) => `<a class="related-card" href="/${subject.slug}-score-calculator/"><span>${escapeHtml(subject.shortName)}</span><strong>${escapeHtml(subject.title)}</strong><p>${escapeHtml(subjectTone(subject).focus)}</p></a>`).join('')}</div>
   </section>`;
 }
@@ -701,7 +719,7 @@ function hubAliasLine(subject) {
 function hubSubjectMatrix() {
   const groups = ['STEM', 'English', 'Social Science'];
   return groups.map((group) => {
-    const cards = subjects.filter((subject) => subjectCategory(subject) === group).map((subject) => {
+    const cards = siteSubjects.filter((subject) => subjectCategory(subject) === group).map((subject) => {
       const tone = subjectTone(subject);
       return `<a class="matrix-card${subject.slug === 'apush' ? ' featured' : ''}" href="/${subject.slug}-score-calculator/">
         <span>${escapeHtml(subject.shortName)}</span>
@@ -750,8 +768,8 @@ function homePage() {
   const body = `
 <section class="hero home-hero home-system">
   <div class="hero-copy-block">
-    <p class="eyebrow">Free AP score calculators for 2026 planning</p>
-    <h1>AP Score Calculator 2026</h1>
+    <p class="eyebrow">Free AP score calculators for 2027 planning</p>
+    <h1>AP Score Calculator 2027</h1>
     <p class="hero-copy">Choose a subject, enter practice-test section points, and see an unofficial AP score estimate with the gap to your next target. Start with APUSH for the most complete calculator flow, or browse the full hub by category.</p>
     <div class="cta-row">
       <a class="button" href="/apush-score-calculator/">Start with APUSH</a>
@@ -818,8 +836,8 @@ ${hubInternalLinksSection()}
     </ol>
   </div>
   <aside class="note">
-    <h2>2026 freshness</h2>
-    <p>Last updated: ${lastUpdated}. The site is maintained for 2026 AP planning with an explicit unofficial disclaimer and clear privacy language.</p>
+    <h2>2027 freshness</h2>
+    <p>Last updated: ${lastUpdated}. The site is maintained for 2027 AP planning with an explicit unofficial disclaimer and clear privacy language.</p>
     <p>APUSH is the strongest entry point, but the rest of the matrix stays linked so the site feels like one connected product family.</p>
   </aside>
 </section>
@@ -838,12 +856,12 @@ ${hubInternalLinksSection()}
   <a class="button" href="#subjects">Choose a calculator</a>
 </section>`;
   return pageShell({
-    title: 'AP Score Calculator 2026 | Free AP Tools',
-    description: 'Free AP score calculators for 2026. Estimate APUSH, AP Biology, AP Chemistry, AP Calculus AB, AP Lang, AP Lit, AP Gov, AP Statistics, and AP Psychology scores from practice-test section points with gap-to-target guidance.',
+    title: 'AP Score Calculator 2027 | Free AP Tools',
+    description: 'Free AP score calculators for 2027. Estimate APUSH, AP Biology, AP Chemistry, AP Calculus AB, AP Lang, AP Lit, AP Gov, AP Statistics, and AP Psychology scores from practice-test section points with gap-to-target guidance.',
     path: '/',
     body,
     nav: 'home',
-    schema: [organizationSchema(), softwareApplicationSchema(), webAppSchema(), faqSchema(faqs), breadcrumbs([{ name: 'AP Score Calculator 2026', item: '/' }])]
+    schema: [organizationSchema(), softwareApplicationSchema(), webAppSchema(), faqSchema(faqs), breadcrumbs([{ name: 'AP Score Calculator 2027', item: '/' }])]
   });
 }
 
@@ -853,8 +871,8 @@ function hubPage() {
 <section class="hero hub-hero">
   <div class="hero-copy-block">
     <p class="eyebrow">Browse every AP calculator in one place</p>
-    <h1>AP Score Calculator 2026 Hub</h1>
-    <p class="hero-copy">Use this AP score calculator directory as the generic AP calculator entry point for 2026 planning. Pick a subject-specific AP exam calculator, enter practice-test section points, and compare the unofficial estimate with target-score gaps.</p>
+    <h1>AP Score Calculator 2027 Hub</h1>
+    <p class="hero-copy">Use this AP score calculator directory as the generic AP calculator entry point for 2027 planning. Pick a subject-specific AP exam calculator, enter practice-test section points, and compare the unofficial estimate with target-score gaps.</p>
     <div class="cta-row">
       <a class="button" href="#calculator-start">Browse subjects</a>
       <a class="button secondary" href="#target-planner-preview">Preview target planner</a>
@@ -917,16 +935,17 @@ ${hubPlanningSupportSection()}
   ${faqs.map((qa) => `<details><summary>${escapeHtml(qa.q)}</summary><p>${escapeHtml(qa.a)}</p></details>`).join('\n')}
 </section>`;
   return pageShell({
-    title: 'AP Calculator Hub 2026 | All Free AP Score Tools',
-    description: 'Browse every free AP score calculator for 2026 planning. STEM, English, and Social Science subject calculators with gap-to-target guidance, study plans, and transparent unofficial assumptions.',
+    title: 'AP Calculator Hub 2027 | All Free AP Score Tools',
+    description: 'Browse every free AP score calculator for 2027 planning. STEM, English, and Social Science subject calculators with gap-to-target guidance, study plans, and transparent unofficial assumptions.',
     path: '/ap-score-calculator-2026/',
     body,
     nav: 'hub',
-    schema: [webAppSchema(), faqSchema(faqs), breadcrumbs([{ name: 'AP Score Calculator 2026', item: '/ap-score-calculator-2026/' }])]
+    schema: [webAppSchema(), faqSchema(faqs), breadcrumbs([{ name: 'AP Score Calculator 2027', item: '/ap-score-calculator-2026/' }])]
   });
 }
 
-function subjectPage(subject) {
+function subjectPage(rawSubject) {
+  const subject = presentSubject(rawSubject);
   const isApush = subject.slug === 'apush';
   const sample = Object.fromEntries(subject.sections.map((section) => [section.key, Math.round(section.max * 0.7)]));
   const sampleResult = calculateScore(subject.slug, sample);
@@ -938,11 +957,11 @@ function subjectPage(subject) {
   const body = `
 <section class="hero calculator-hero">
   <div class="calculator-intro">
-    <p class="eyebrow">${isApush ? 'APUSH Score Calculator 2026 · calculator-first page' : `Maintained for 2026 · unofficial ${escapeHtml(subject.shortName)} estimate`}</p>
-    <h1>${isApush ? 'APUSH Score Calculator 2026' : escapeHtml(subject.title)}</h1>
+    <p class="eyebrow">${isApush ? 'APUSH Score Calculator 2027 · calculator-first page' : `Maintained for 2027 · unofficial ${escapeHtml(subject.shortName)} estimate`}</p>
+    <h1>${isApush ? 'APUSH Score Calculator 2027' : escapeHtml(subject.title)}</h1>
     <p class="hero-copy">${isApush ? 'Enter MCQ, SAQ, DBQ, and LEQ points to see an unofficial APUSH score estimate, composite range, the gap to your next target, and a study plan based on your weakest section.' : `${escapeHtml(subject.description)} Enter raw section points from a practice test to see an estimated AP score, target gap, weakest section, and a dynamic study plan. This is not an official AP score.`}</p>
     <div class="cta-row"><a class="button" href="#calculator">${isApush ? 'Estimate my APUSH score' : 'Estimate my score'}</a><a class="button secondary" href="#formula">${isApush ? 'See scoring formula' : 'See score ranges'}</a></div>
-    <div class="trust-row"><span>Free</span><span>Browser-local</span><span>Unofficial</span><span>Not affiliated with College Board</span><span>2026 planning</span></div>
+    <div class="trust-row"><span>Free</span><span>Browser-local</span><span>Unofficial</span><span>Not affiliated with College Board</span><span>2027 planning</span></div>
   </div>
   ${heroDashboardVisual(subject, sampleResult)}
 </section>
@@ -985,10 +1004,10 @@ ${targetScoreCopy(subject)}
 ${relatedCalculatorSection(subject)}`;
   return pageShell({
     title: subject.slug === 'ap-csp'
-      ? 'AP CSP Score Calculator 2026 | 2026 Guide'
+      ? 'AP CSP Score Calculator 2027 | 2027 Guide'
       : ['ap-lang', 'ap-lit'].includes(subject.slug)
         ? subject.title
-        : `${subject.title} | 2026 Guide`,
+        : `${subject.title} | 2027 Guide`,
     description: seoProfile.description,
     path: `/${subject.slug}-score-calculator/`,
     body,
@@ -998,7 +1017,7 @@ ${relatedCalculatorSection(subject)}`;
       softwareApplicationSchema(subject),
       faqSchema(faqs),
       breadcrumbs([
-        { name: 'AP Score Calculator 2026', item: '/ap-score-calculator-2026/' },
+        { name: 'AP Score Calculator 2027', item: '/ap-score-calculator-2026/' },
         { name: subject.title, item: `/${subject.slug}-score-calculator/` }
       ])
     ]
@@ -1010,8 +1029,8 @@ function policyPage({ title, description, path, body }) {
     title,
     description,
     path,
-    body: `<section class="section legal"><h1>${escapeHtml(title.replace(' | AP Score Calculator 2026', ''))}</h1>${body}</section>`,
-    schema: [breadcrumbs([{ name: 'AP Score Calculator 2026', item: '/ap-score-calculator-2026/' }, { name: title.split('|')[0].trim(), item: path }])]
+    body: `<section class="section legal"><h1>${escapeHtml(title.replace(' | AP Score Calculator 2027', ''))}</h1>${body}</section>`,
+    schema: [breadcrumbs([{ name: 'AP Score Calculator 2027', item: '/ap-score-calculator-2026/' }, { name: title.split('|')[0].trim(), item: path }])]
   });
 }
 
@@ -1019,28 +1038,28 @@ export function sitePages() {
   return [
     { path: 'index.html', html: homePage() },
     { path: 'ap-score-calculator-2026/index.html', html: hubPage() },
-    ...subjects.map((subject) => ({ path: `${subject.slug}-score-calculator/index.html`, html: subjectPage(subject) })),
+    ...siteSubjects.map((subject) => ({ path: `${subject.slug}-score-calculator/index.html`, html: subjectPage(subject) })),
     { path: 'privacy/index.html', html: policyPage({
-      title: 'Privacy Policy | AP Score Calculator 2026',
-      description: 'Privacy policy for AP Score Calculator 2026, covering local calculator inputs, analytics, hosting logs, and student data safeguards.',
+      title: 'Privacy Policy | AP Score Calculator 2027',
+      description: 'Privacy policy for AP Score Calculator 2027, covering local calculator inputs, analytics, hosting logs, and student data safeguards.',
       path: '/privacy/',
       body: '<p>This static site does not require accounts and does not store calculator inputs. Calculator values are processed locally in your browser.</p><p>Hosting or CDN providers may process standard technical logs such as IP address, user agent, page path, and timestamp for security and delivery. If privacy-friendly analytics are added later, they should avoid collecting precise score inputs, names, school information, or official account details.</p><p>AP® and Advanced Placement® are trademarks registered by College Board. College Board is not affiliated with, and does not endorse, this website or calculator.</p>'
     }) },
     { path: 'terms/index.html', html: policyPage({
-      title: 'Terms of Use | AP Score Calculator 2026 Site',
-      description: 'Terms of use for AP Score Calculator 2026, including unofficial estimate limits, educational use, and no guarantee of AP results.',
+      title: 'Terms of Use | AP Score Calculator 2027 Site',
+      description: 'Terms of use for AP Score Calculator 2027, including unofficial estimate limits, educational use, and no guarantee of AP results.',
       path: '/terms/',
       body: '<p>Use this site for informational study planning only. The calculators provide unofficial estimates and do not guarantee any AP exam result, college credit, or placement outcome.</p><p>Do not rely on this site as a substitute for official College Board score reports, teacher guidance, or college credit policies.</p>'
     }) },
     { path: 'disclaimer/index.html', html: policyPage({
-      title: 'Disclaimer | AP Score Calculator 2026 Site',
-      description: 'Unofficial AP score estimate disclaimer for AP Score Calculator 2026, including College Board trademark notice and scoring limits.',
+      title: 'Disclaimer | AP Score Calculator 2027 Site',
+      description: 'Unofficial AP score estimate disclaimer for AP Score Calculator 2027, including College Board trademark notice and scoring limits.',
       path: '/disclaimer/',
       body: `<p>${trademarkNotice}</p><p>All conversions and score-needed figures are transparent estimates based on public exam structure and historical patterns. Actual scoring may vary by year, exam form, and official process.</p>`
     }) },
     { path: 'contact/index.html', html: policyPage({
-      title: 'Contact Us | AP Score Calculator 2026 Site',
-      description: 'Contact AP Score Calculator 2026 for corrections, accessibility feedback, calculator questions, and responsible content updates.',
+      title: 'Contact Us | AP Score Calculator 2027 Site',
+      description: 'Contact AP Score Calculator 2027 for corrections, accessibility feedback, calculator questions, and responsible content updates.',
       path: '/contact/',
       body: '<p>For corrections, accessibility feedback, or content questions, email <a href="mailto:hello@apscorecalculator.store">hello@apscorecalculator.store</a>.</p><p>Please do not send official score reports, student IDs, school records, AP numbers, or private College Board account information.</p>'
     }) }
