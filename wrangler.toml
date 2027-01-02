@@ -12,3 +12,8 @@ pages_build_output_dir = "dist"
 
 [vars]
 SITE_ORIGIN = "https://apscorecalculator.store"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ap-score-calculator-events"
+database_id = "00000000-0000-0000-0000-000000000000"
