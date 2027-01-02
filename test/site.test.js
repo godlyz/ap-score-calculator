@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { sitePages } from '../src/site.js';
+import { siteOrigin, sitePages } from '../src/site.js';
 import { subjects } from '../src/scoreEngine.js';
 
 test('static site renders hub plus all nine subject pages and legal/contact pages', () => {
@@ -67,7 +67,7 @@ test('v3 homepage is distinct from hub and features APUSH with correct rebuilt l
   const hub = pages.find((page) => page.path === 'ap-score-calculator-2026/index.html');
 
   assert.notEqual(home.html, hub.html);
-  assert.match(home.html, /Free AP score calculators for 2026 planning/);
+  assert.match(home.html, /Free AP score calculators for 2027 planning/);
   assert.match(home.html, /Featured subject matrix/);
   assert.match(home.html, /href="\/apush-score-calculator\/"/);
   assert.match(home.html, /APUSH is visually featured/);
@@ -81,7 +81,7 @@ test('v7 task 2 homepage is broad AP calculator entry with crawlable finder link
   const hub = pages.find((page) => page.path === 'ap-score-calculator-2026/index.html');
 
   assert.notEqual(home.html, hub.html);
-  assert.match(home.html, /Free AP score calculators for 2026 planning/);
+  assert.match(home.html, /Free AP score calculators for 2027 planning/);
   assert.match(home.html, /Find your AP subject calculator/);
   assert.match(home.html, /16 AP calculators/);
   assert.match(home.html, /AP Psych/);
@@ -108,13 +108,14 @@ test('subject pages contain SEO, calculator, schema, internal links, and require
   const pages = sitePages();
 
   for (const subject of subjects) {
+    const expectedTitle = subject.title.replace('2026', '2027');
     const page = pages.find((item) => item.path === `${subject.slug}-score-calculator/index.html`);
     assert(page, `missing page for ${subject.slug}`);
-    assert.match(page.html, new RegExp(`<title>${subject.slug === 'ap-csp' ? 'AP CSP Score Calculator 2026' : subject.title}`));
+    assert.match(page.html, new RegExp(`<title>${subject.slug === 'ap-csp' ? 'AP CSP Score Calculator 2027' : expectedTitle}`));
     if (subject.slug === 'apush') {
-      assert.match(page.html, /<h1>APUSH Score Calculator 2026<\/h1>/);
+      assert.match(page.html, /<h1>APUSH Score Calculator 2027<\/h1>/);
     } else {
-      assert.match(page.html, new RegExp(`<h1>${subject.title}</h1>`));
+      assert.match(page.html, new RegExp(`<h1>${expectedTitle}</h1>`));
     }
     assert.match(page.html, /data-calculator/);
     assert.match(page.html, /Estimated AP score/);
@@ -133,10 +134,10 @@ test('subject pages contain SEO, calculator, schema, internal links, and require
   }
 });
 
-test('hub links to all subject pages with indexable subject matrix and 2026 positioning', () => {
+test('hub links to all subject pages with indexable subject matrix and 2027 positioning', () => {
   const hub = sitePages().find((page) => page.path === 'ap-score-calculator-2026/index.html');
 
-  assert.match(hub.html, /<h1>[^<]*AP Score Calculator 2026[^<]*<\/h1>/);
+  assert.match(hub.html, /<h1>[^<]*AP Score Calculator 2027[^<]*<\/h1>/);
   assert.match(hub.html, /AP score calculator/);
   assert.match(hub.html, /AP calculator/);
   assert.match(hub.html, /AP exam calculator/);
@@ -145,7 +146,7 @@ test('hub links to all subject pages with indexable subject matrix and 2026 posi
   assert.match(hub.html, /Newer AP calculator pages to try next/);
   for (const subject of subjects) {
     assert.match(hub.html, new RegExp(`href="/${subject.slug}-score-calculator/"`));
-    assert.match(hub.html, new RegExp(subject.title));
+    assert.match(hub.html, new RegExp(subject.title.replace('2026', '2027')));
   }
   assert.match(hub.html, /Subject matrix/);
   assert.match(hub.html, /All-subject matrix/);
@@ -168,7 +169,7 @@ test('hub links to all subject pages with indexable subject matrix and 2026 posi
   assert.match(hub.html, /browser-local|Browse-first/);
   assert.match(hub.html, /Browse every AP calculator in one place/);
   assert.match(hub.html, /APUSH is highlighted under Social Science/);
-  assert.doesNotMatch(hub.html, /official 2026 AP exam date|official AP score distribution|College Board affiliated calculator/);
+  assert.doesNotMatch(hub.html, /official 202[67] AP exam date|official AP score distribution|College Board affiliated calculator/);
   assert.doesNotMatch(hub.html, /example\.com/);
 });
 
@@ -185,13 +186,13 @@ test('built calculator validation copy names adjusted fields and values', () => 
 test('v3 APUSH page follows design handoff IA and trust requirements', () => {
   const apush = sitePages().find((page) => page.path === 'apush-score-calculator/index.html');
 
-  assert.match(apush.html, /<h1>APUSH Score Calculator 2026<\/h1>/);
+  assert.match(apush.html, /<h1>APUSH Score Calculator 2027<\/h1>/);
   assert.match(apush.html, /Estimate my APUSH score/);
   assert.match(apush.html, /See scoring formula/);
   assert.match(apush.html, /MCQ 0–55, SAQ 0–9, DBQ 0–7, LEQ 0–6/);
   assert.match(apush.html, /weighted-100 framing/);
   assert.match(apush.html, /Bluebook app|Bluebook/);
-  assert.match(apush.html, /2026 APUSH exam structure and digital format|APUSH scoring reference/);
+  assert.match(apush.html, /2027 APUSH exam structure and digital format|APUSH scoring reference/);
   assert.match(apush.html, /AP 5|Predicted Score: 4/);
   assert.match(apush.html, /3\.8|AP 5/);
   assert.match(apush.html, /Dynamic study plan|Personalized next-step plan/);
@@ -355,5 +356,41 @@ test('v7 every subject page includes actionable target-gap study-plan labels', (
     assert.match(page.html, /4-week plan/);
     assert.match(page.html, /8-week plan/);
     assert.doesNotMatch(page.html, /the same section is both weakest and strongest/i);
+  }
+});
+
+test('all rendered pages use 2027 copy and metadata while preserving existing routes and canonicals', () => {
+  const pages = sitePages();
+  const hub = pages.find((page) => page.path === 'ap-score-calculator-2026/index.html');
+
+  assert(hub, 'missing preserved hub route');
+  assert(
+    hub.html.includes(`<link rel="canonical" href="${siteOrigin}/ap-score-calculator-2026/">`),
+    'hub canonical URL should remain /ap-score-calculator-2026/'
+  );
+
+  for (const page of pages) {
+    const titleMatch = page.html.match(/<title>([^<]+)<\/title>/);
+    assert(titleMatch, `missing title on ${page.path}`);
+    assert.match(titleMatch[1], /2027/, `title missing 2027 on ${page.path}`);
+    assert.doesNotMatch(titleMatch[1], /2026/, `stale 2026 in title on ${page.path}`);
+
+    for (const pattern of [
+      /<meta name="description" content="([^"]+)">/,
+      /<meta property="og:title" content="([^"]+)">/,
+      /<meta property="og:description" content="([^"]+)">/,
+      /<meta name="twitter:title" content="([^"]+)">/,
+      /<meta name="twitter:description" content="([^"]+)">/
+    ]) {
+      const match = page.html.match(pattern);
+      assert(match, `missing metadata ${pattern} on ${page.path}`);
+      assert.match(match[1], /2027/, `metadata missing 2027 on ${page.path}`);
+      assert.doesNotMatch(match[1], /2026/, `stale 2026 in metadata on ${page.path}`);
+    }
+
+    assert.match(page.html, /<meta property="og:site_name" content="AP Score Calculator 2027">/);
+
+    const withoutPreservedSlug = page.html.replaceAll('/ap-score-calculator-2026/', '');
+    assert.doesNotMatch(withoutPreservedSlug, /2026/, `stale 2026 copy rendered on ${page.path}`);
   }
 });
