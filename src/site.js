@@ -1,6 +1,665 @@
 import { buildStudyPlan, calculateScore, conversionRows, maxComposite, subjects } from './scoreEngine.js';
 
 export const siteOrigin = (process.env.SITE_ORIGIN || 'https://apscorecalculator.store').replace(/\/$/, '');
+
+export const analyticsTags = {
+  ga4: 'G-8YKL96LGT4',
+  clarity: '101yeq5gear',
+  plausible: {
+    src: 'https://plausible.shipsolo.io/js/script.js',
+    domain: 'apscorecalculator.store'
+  }
+};
+
+export const productionHostnames = [
+  'apscorecalculator.store',
+  'www.apscorecalculator.store'
+];
+
+export const serverOnlyEventNames = new Set([
+  'purchase',
+  'refund',
+  'paid_task',
+  'checkout_started',
+  'checkout_completed',
+  'checkout_expired',
+  'payment_failed',
+  'checkout_error'
+]);
+
+const disallowedClientEventNames = new Set([
+  ...serverOnlyEventNames,
+  'tool_start',
+  'result',
+  'upgrade_clicked',
+  'checkout'
+]);
+
+const SITE_VERSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+const EVENT_NAME_RE = /^[a-z][a-z0-9_]{1,39}$/;
+const PROP_KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
+const BLOCKED_PROP_KEYS = new Set([
+  'email',
+  'user',
+  'user_id',
+  'sid',
+  'attempt_id',
+  'raw_input',
+  'inputs',
+  'score_inputs',
+  'query',
+  'search',
+  'site_version_id',
+  'site_commit_sha'
+]);
+
+let currentBuildMarker = null;
+
+function normalizeSiteVersionId(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return SITE_VERSION_ID_RE.test(trimmed) ? trimmed : '';
+}
+
+function normalizeCommitSha(value) {
+  if (typeof value !== 'string') return '';
+  const normalized = value.trim().toLowerCase();
+  return COMMIT_SHA_RE.test(normalized) ? normalized : '';
+}
+
+export function sanitizeBuildMarker(marker = {}) {
+  if (!marker || typeof marker !== 'object') return {};
+  const siteVersionId = normalizeSiteVersionId(marker.site_version_id);
+  if (siteVersionId) return { site_version_id: siteVersionId };
+  const siteCommitSha = normalizeCommitSha(marker.site_commit_sha);
+  if (siteCommitSha) return { site_commit_sha: siteCommitSha };
+  return {};
+}
+
+export function resolveBuildMarker(env = process.env) {
+  if (!env || typeof env !== 'object') return {};
+  const siteVersionId = normalizeSiteVersionId(env.SHIPSITE_EVENT_VERSION);
+  if (siteVersionId) {
+    return { site_version_id: siteVersionId };
+  }
+  const commitCandidates = [
+    env.SHIPSITE_COMMIT_SHA,
+    env.CF_PAGES_COMMIT_SHA,
+    env.GITHUB_SHA,
+    env.COMMIT_SHA,
+    env.GIT_COMMIT_SHA
+  ];
+  for (const candidate of commitCandidates) {
+    const sha = normalizeCommitSha(candidate);
+    if (sha) {
+      return { site_commit_sha: sha };
+    }
+  }
+  return {};
+}
+
+function normalizeEventPath(path) {
+  if (typeof path !== 'string') return '/';
+  const clean = path.split(/[?#]/)[0].trim();
+  if (!clean || !clean.startsWith('/')) return '/';
+  return clean.slice(0, 200);
+}
+
+function sanitizePropValue(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? Math.round(value * 1000) / 1000 : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 120 || trimmed.includes('@')) return null;
+    return trimmed;
+  }
+  return null;
+}
+
+export function sanitizeEventProps(props = {}, { buildMarker = null, allowBuildMarker = true, allowUtm = false } = {}) {
+  const clean = {};
+  if (props && typeof props === 'object') {
+    for (const [key, rawValue] of Object.entries(props)) {
+      if (!PROP_KEY_RE.test(key) || BLOCKED_PROP_KEYS.has(key)) continue;
+      if (key === 'referrer') {
+        if (typeof rawValue !== 'string') continue;
+        const host = rawValue.trim().toLowerCase();
+        if (/^[a-z0-9.-]{1,120}$/.test(host) && host.includes('.') && !host.startsWith('.') && !host.endsWith('.')) {
+          clean.referrer = host;
+        }
+        continue;
+      }
+      if (key === 'utm_source' || key === 'utm_medium' || key === 'utm_campaign' || key === 'utm_content') {
+        if (!allowUtm || typeof rawValue !== 'string') continue;
+        const token = rawValue.trim();
+        if (/^[a-zA-Z0-9._-]{1,64}$/.test(token) && !token.includes('@')) {
+          clean[key] = token;
+        }
+        continue;
+      }
+      const value = sanitizePropValue(rawValue);
+      if (value !== null) {
+        clean[key] = value;
+      }
+    }
+  }
+  if (clean.probe === true) {
+    clean.probe = 1;
+  }
+  if (allowBuildMarker) {
+    const trusted = sanitizeBuildMarker(buildMarker);
+    if (trusted.site_version_id) {
+      clean.site_version_id = trusted.site_version_id;
+    } else if (trusted.site_commit_sha) {
+      clean.site_commit_sha = trusted.site_commit_sha;
+    }
+  }
+  return clean;
+}
+
+export function buildVendorEventProps(props = {}) {
+  const vendor = {};
+  if (!props || typeof props !== 'object') return vendor;
+  for (const [key, value] of Object.entries(props)) {
+    if (
+      key === 'site_version_id'
+      || key === 'site_commit_sha'
+      || key === 'probe'
+      || key === 'entrance'
+      || key === 'referrer'
+    ) {
+      continue;
+    }
+    vendor[key] = value;
+  }
+  return vendor;
+}
+
+export function buildEventPayload({ name, path = '/', props = {}, sid = '', buildMarker = {}, probe = false } = {}) {
+  if (typeof name !== 'string') return null;
+  const cleanName = name.trim();
+  if (!EVENT_NAME_RE.test(cleanName) || disallowedClientEventNames.has(cleanName)) return null;
+  const mergedProps = probe ? { ...(props && typeof props === 'object' ? props : {}), probe: 1 } : props;
+  const cleanProps = sanitizeEventProps(mergedProps, {
+    buildMarker,
+    allowBuildMarker: true,
+    allowUtm: cleanName === 'page_view'
+  });
+  void sid;
+  return {
+    name: cleanName,
+    path: normalizeEventPath(path),
+    props: cleanProps,
+    sid: ''
+  };
+}
+
+function resolveAppAssetVersion(buildMarker = resolveBuildMarker()) {
+  const safe = sanitizeBuildMarker(buildMarker);
+  if (safe.site_version_id) return encodeURIComponent(safe.site_version_id);
+  if (safe.site_commit_sha) return safe.site_commit_sha.slice(0, 12);
+  return 'v9-analytics';
+}
+
+export function buildMeasurementClientScript({
+  analytics = analyticsTags,
+  buildMarker = resolveBuildMarker(),
+  productionHosts = productionHostnames
+} = {}) {
+  const safeAnalytics = {
+    ga4: typeof analytics?.ga4 === 'string' ? analytics.ga4.trim() : '',
+    clarity: typeof analytics?.clarity === 'string' ? analytics.clarity.trim() : '',
+    plausible: {
+      src: typeof analytics?.plausible?.src === 'string' ? analytics.plausible.src.trim() : '',
+      domain: typeof analytics?.plausible?.domain === 'string' ? analytics.plausible.domain.trim() : ''
+    }
+  };
+  const safeHosts = [...new Set(
+    (Array.isArray(productionHosts) ? productionHosts : productionHostnames)
+      .map((host) => String(host || '').trim().toLowerCase())
+      .filter(Boolean)
+  )];
+  const safeBuildMarker = sanitizeBuildMarker(buildMarker);
+  const configJson = JSON.stringify({
+    analytics: safeAnalytics,
+    productionHosts: safeHosts,
+    buildMarker: safeBuildMarker,
+    mode: 'aggregate'
+  }).replaceAll('<', '\\u003c');
+
+  return `
+const MEASUREMENT_CONFIG = ${configJson};
+const SERVER_ONLY_EVENTS = new Set([
+  'purchase',
+  'refund',
+  'paid_task',
+  'checkout_started',
+  'checkout_completed',
+  'checkout_expired',
+  'payment_failed',
+  'checkout_error'
+]);
+const DISALLOWED_CLIENT_EVENTS = new Set([
+  ...SERVER_ONLY_EVENTS,
+  'tool_start',
+  'result',
+  'upgrade_clicked',
+  'checkout'
+]);
+const EVENT_NAME_RE = /^[a-z][a-z0-9_]{1,39}$/;
+const PROP_KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
+const SITE_VERSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+const BLOCKED_PROP_KEYS = new Set([
+  'email',
+  'user',
+  'user_id',
+  'sid',
+  'attempt_id',
+  'raw_input',
+  'inputs',
+  'score_inputs',
+  'query',
+  'search',
+  'site_version_id',
+  'site_commit_sha'
+]);
+
+function sanitizeBuildMarkerLocal(marker) {
+  if (!marker || typeof marker !== 'object') return {};
+  if (typeof marker.site_version_id === 'string') {
+    const trimmed = marker.site_version_id.trim();
+    if (SITE_VERSION_ID_RE.test(trimmed)) return { site_version_id: trimmed };
+  }
+  if (typeof marker.site_commit_sha === 'string') {
+    const normalized = marker.site_commit_sha.trim().toLowerCase();
+    if (COMMIT_SHA_RE.test(normalized)) return { site_commit_sha: normalized };
+  }
+  return {};
+}
+
+function isProductionHost(win) {
+  const host = String((win && win.location && win.location.hostname) || '').toLowerCase();
+  return Boolean(host && MEASUREMENT_CONFIG.productionHosts.includes(host));
+}
+
+function isPrivacyOptOut(win) {
+  if (!win) return false;
+  if (win.__apAnalyticsConsent === false || win.__shipsiteAnalyticsConsent === false) return true;
+  try {
+    const nav = win.navigator || {};
+    const dnt = win.doNotTrack || nav.doNotTrack || nav.msDoNotTrack;
+    if (String(dnt || '') === '1' || String(dnt || '').toLowerCase() === 'yes') return true;
+    if (nav.globalPrivacyControl === true || win.globalPrivacyControl === true) return true;
+  } catch {}
+  return false;
+}
+
+function normalizeEventPath(path) {
+  if (typeof path !== 'string') return '/';
+  const clean = path.split(/[?#]/)[0].trim();
+  if (!clean || !clean.startsWith('/')) return '/';
+  return clean.slice(0, 200);
+}
+
+function sanitizePropValue(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? Math.round(value * 1000) / 1000 : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 120 || trimmed.includes('@')) return null;
+    return trimmed;
+  }
+  return null;
+}
+
+function sanitizeEventPropsLocal(props, options) {
+  const opts = options || {};
+  const clean = {};
+  if (props && typeof props === 'object') {
+    for (const [key, rawValue] of Object.entries(props)) {
+      if (!PROP_KEY_RE.test(key) || BLOCKED_PROP_KEYS.has(key)) continue;
+      if (key === 'referrer') {
+        if (typeof rawValue !== 'string') continue;
+        const host = rawValue.trim().toLowerCase();
+        if (/^[a-z0-9.-]{1,120}$/.test(host) && host.includes('.') && !host.startsWith('.') && !host.endsWith('.')) {
+          clean.referrer = host;
+        }
+        continue;
+      }
+      if (key === 'utm_source' || key === 'utm_medium' || key === 'utm_campaign' || key === 'utm_content') {
+        if (!opts.allowUtm || typeof rawValue !== 'string') continue;
+        const token = rawValue.trim();
+        if (/^[a-zA-Z0-9._-]{1,64}$/.test(token) && !token.includes('@')) {
+          clean[key] = token;
+        }
+        continue;
+      }
+      const value = sanitizePropValue(rawValue);
+      if (value !== null) clean[key] = value;
+    }
+  }
+  if (clean.probe === true) clean.probe = 1;
+  const trusted = sanitizeBuildMarkerLocal(MEASUREMENT_CONFIG.buildMarker);
+  if (trusted.site_version_id) {
+    clean.site_version_id = trusted.site_version_id;
+  } else if (trusted.site_commit_sha) {
+    clean.site_commit_sha = trusted.site_commit_sha;
+  }
+  return clean;
+}
+
+function buildVendorProps(props) {
+  const vendor = {};
+  if (!props || typeof props !== 'object') return vendor;
+  for (const [key, value] of Object.entries(props)) {
+    if (
+      key === 'site_version_id'
+      || key === 'site_commit_sha'
+      || key === 'probe'
+      || key === 'entrance'
+      || key === 'referrer'
+    ) {
+      continue;
+    }
+    vendor[key] = value;
+  }
+  return vendor;
+}
+
+function buildClientEventPayload(name, props, options) {
+  if (typeof name !== 'string') return null;
+  const cleanName = name.trim();
+  if (!EVENT_NAME_RE.test(cleanName) || DISALLOWED_CLIENT_EVENTS.has(cleanName)) return null;
+  const opts = options || {};
+  const win = opts.win || (typeof window !== 'undefined' ? window : null);
+  const rawPath = opts.path != null
+    ? opts.path
+    : (win && win.location && win.location.pathname) || '/';
+  const mergedProps = opts.probe ? { ...(props && typeof props === 'object' ? props : {}), probe: 1 } : props;
+  const cleanProps = sanitizeEventPropsLocal(mergedProps, {
+    allowUtm: cleanName === 'page_view'
+  });
+  return {
+    name: cleanName,
+    path: normalizeEventPath(rawPath),
+    props: cleanProps,
+    sid: ''
+  };
+}
+
+function initGa4(win) {
+  if (!win || !MEASUREMENT_CONFIG.analytics.ga4) return false;
+  if (!isProductionHost(win) || isPrivacyOptOut(win)) return false;
+  if (win.__apGa4Initialized) return false;
+  win.__apGa4Initialized = true;
+  win.dataLayer = win.dataLayer || [];
+  function gtag() { win.dataLayer.push(arguments); }
+  win.gtag = typeof win.gtag === 'function' ? win.gtag : gtag;
+  win.gtag('js', new Date());
+  win.gtag('config', MEASUREMENT_CONFIG.analytics.ga4);
+  return true;
+}
+
+function loadPlausible(win, doc) {
+  const plausible = MEASUREMENT_CONFIG.analytics.plausible;
+  if (!win || !doc || !plausible || !plausible.src || !plausible.domain) return false;
+  if (!isProductionHost(win) || isPrivacyOptOut(win)) return false;
+  if (win.__apPlausibleLoaded) return false;
+  const existing = typeof doc.querySelector === 'function'
+    ? doc.querySelector('script[data-domain="' + plausible.domain + '"],script[src="' + plausible.src + '"]')
+    : null;
+  if (existing) {
+    win.__apPlausibleLoaded = true;
+    return false;
+  }
+  win.plausible = win.plausible || function () {
+    (win.plausible.q = win.plausible.q || []).push(arguments);
+  };
+  const script = doc.createElement('script');
+  script.defer = true;
+  script.src = plausible.src;
+  script.setAttribute('data-domain', plausible.domain);
+  (doc.head || doc.documentElement).appendChild(script);
+  win.__apPlausibleLoaded = true;
+  return true;
+}
+
+function loadClarity(win, doc) {
+  const clarityId = MEASUREMENT_CONFIG.analytics.clarity;
+  if (!win || !doc || !clarityId) return false;
+  if (!isProductionHost(win) || isPrivacyOptOut(win)) return false;
+  if (win.__apClarityLoaded) return false;
+  const existing = typeof doc.querySelector === 'function'
+    ? doc.querySelector('script[src*="clarity.ms/tag/"]')
+    : null;
+  if (existing) {
+    win.__apClarityLoaded = true;
+    return false;
+  }
+  win.clarity = win.clarity || function () {
+    (win.clarity.q = win.clarity.q || []).push(arguments);
+  };
+  const script = doc.createElement('script');
+  script.async = true;
+  script.src = 'https://www.clarity.ms/tag/' + encodeURIComponent(clarityId);
+  const firstScript = typeof doc.getElementsByTagName === 'function'
+    ? doc.getElementsByTagName('script')[0]
+    : null;
+  if (firstScript && firstScript.parentNode) {
+    firstScript.parentNode.insertBefore(script, firstScript);
+  } else {
+    (doc.head || doc.documentElement).appendChild(script);
+  }
+  win.__apClarityLoaded = true;
+  return true;
+}
+
+function forwardEventToVendors(win, name, props) {
+  if (!win || !isProductionHost(win) || isPrivacyOptOut(win)) return;
+  const vendorProps = buildVendorProps(props);
+  if (typeof win.gtag === 'function') {
+    try { win.gtag('event', name, vendorProps); } catch {}
+  }
+  if (typeof win.plausible === 'function') {
+    try { win.plausible(name, { props: vendorProps }); } catch {}
+  }
+  if (typeof win.clarity === 'function') {
+    try {
+      win.clarity('event', name);
+      win.clarity('set', 'funnel_step', name);
+    } catch {}
+  }
+}
+
+function sendFirstPartyPayload(win, nav, payload, useBeacon) {
+  const endpoint = '/api/_site/events';
+  const body = JSON.stringify(payload);
+  const beaconNav = nav || (win && win.navigator);
+  if (useBeacon && beaconNav && typeof beaconNav.sendBeacon === 'function' && typeof Blob === 'function') {
+    try {
+      if (beaconNav.sendBeacon(endpoint, new Blob([body], { type: 'application/json' }))) {
+        return true;
+      }
+    } catch {}
+  }
+  if (typeof fetch === 'function') {
+    try {
+      Promise.resolve(fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+        keepalive: true
+      })).catch(() => {});
+      return true;
+    } catch {}
+  }
+  if (beaconNav && typeof beaconNav.sendBeacon === 'function' && typeof Blob === 'function') {
+    try {
+      return Boolean(beaconNav.sendBeacon(endpoint, new Blob([body], { type: 'application/json' })));
+    } catch {}
+  }
+  return false;
+}
+
+function trackEvent(name, props, options) {
+  const opts = options || {};
+  const win = opts.win || (typeof window !== 'undefined' ? window : null);
+  const doc = opts.doc || (typeof document !== 'undefined' ? document : null);
+  const nav = opts.navigator || (win && win.navigator) || null;
+  if (!win || isPrivacyOptOut(win)) return null;
+  const payload = buildClientEventPayload(name, props, opts);
+  if (!payload) return null;
+  win.__shipsiteEvents = win.__shipsiteEvents || [];
+  win.__shipsiteEvents.push({
+    name: payload.name,
+    path: payload.path,
+    at: new Date().toISOString()
+  });
+  forwardEventToVendors(win, payload.name, payload.props);
+  if (!opts.skipTransport) {
+    sendFirstPartyPayload(win, nav, payload, Boolean(opts.beacon));
+  }
+  return payload;
+}
+
+function getPageSubject(doc) {
+  if (!doc || typeof doc.querySelector !== 'function') return '';
+  const calc = doc.querySelector('[data-calculator]');
+  if (!calc || !calc.dataset || !calc.dataset.subject) return '';
+  try {
+    const parsed = JSON.parse(calc.dataset.subject);
+    return typeof parsed?.slug === 'string' ? parsed.slug : '';
+  } catch {
+    return '';
+  }
+}
+
+function buildPageViewProps(win, doc) {
+  const props = {};
+  const currentHost = String((win && win.location && win.location.hostname) || '').toLowerCase();
+  let referrerHost = '';
+  let isSameHostReferrer = false;
+  try {
+    const rawReferrer = (doc && doc.referrer) || '';
+    if (rawReferrer) {
+      const parsed = new URL(rawReferrer);
+      const host = parsed.hostname.toLowerCase();
+      if (host) {
+        if (host === currentHost) {
+          isSameHostReferrer = true;
+        } else {
+          referrerHost = host;
+        }
+      }
+    }
+  } catch {}
+  let isReload = false;
+  try {
+    const entries = win && win.performance && typeof win.performance.getEntriesByType === 'function'
+      ? win.performance.getEntriesByType('navigation')
+      : [];
+    isReload = Boolean(entries && entries[0] && entries[0].type === 'reload');
+  } catch {}
+  if (!isSameHostReferrer && !isReload) {
+    props.entrance = true;
+    if (referrerHost) {
+      props.referrer = referrerHost;
+    }
+    try {
+      const search = (win && win.location && win.location.search) || '';
+      if (search && typeof URLSearchParams === 'function') {
+        const params = new URLSearchParams(search);
+        for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content']) {
+          const val = params.get(key);
+          if (val) props[key] = val;
+        }
+      }
+    } catch {}
+  }
+  return props;
+}
+
+function trackPageView(win, doc) {
+  if (!win || win.__apPageViewSent) return null;
+  win.__apPageViewSent = true;
+  return trackEvent('page_view', buildPageViewProps(win, doc), { win, doc });
+}
+
+function allowMeasurement(allowed, win, doc) {
+  const targetWin = win || (typeof window !== 'undefined' ? window : null);
+  const targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetWin) return false;
+  targetWin.__apAnalyticsConsent = Boolean(allowed);
+  targetWin.__shipsiteAnalyticsConsent = Boolean(allowed);
+  if (allowed && !isPrivacyOptOut(targetWin) && isProductionHost(targetWin)) {
+    initGa4(targetWin);
+    loadPlausible(targetWin, targetDoc);
+    loadClarity(targetWin, targetDoc);
+  }
+  return targetWin.__apAnalyticsConsent;
+}
+
+function initAnalytics(win, doc) {
+  const targetWin = win || (typeof window !== 'undefined' ? window : null);
+  const targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetWin || !targetDoc) return false;
+  targetWin.__shipsiteEvents = targetWin.__shipsiteEvents || [];
+  targetWin.__apTrackEvent = trackEvent;
+  targetWin.__apAllowMeasurement = (allowed) => allowMeasurement(allowed, targetWin, targetDoc);
+  targetWin.__apAnalytics = {
+    analyticsTags: MEASUREMENT_CONFIG.analytics,
+    buildMarker: sanitizeBuildMarkerLocal(MEASUREMENT_CONFIG.buildMarker),
+    mode: MEASUREMENT_CONFIG.mode,
+    isProductionHost: () => isProductionHost(targetWin),
+    isPrivacyOptOut: () => isPrivacyOptOut(targetWin),
+    initGa4: () => initGa4(targetWin),
+    loadPlausible: () => loadPlausible(targetWin, targetDoc),
+    loadClarity: () => loadClarity(targetWin, targetDoc),
+    buildPayload: (name, props, options) => buildClientEventPayload(name, props, { ...(options || {}), win: targetWin }),
+    trackEvent: (name, props, options) => trackEvent(name, props, { ...(options || {}), win: targetWin, doc: targetDoc }),
+    trackPageView: () => trackPageView(targetWin, targetDoc),
+    allowMeasurement: (allowed) => allowMeasurement(allowed, targetWin, targetDoc)
+  };
+  if (targetWin.__apAnalyticsBooted) return false;
+  targetWin.__apAnalyticsBooted = true;
+  if (typeof targetWin.addEventListener === 'function') {
+    targetWin.addEventListener('shipsite:analytics-consent', (event) => {
+      if (event && typeof event.detail === 'boolean') {
+        allowMeasurement(event.detail, targetWin, targetDoc);
+      }
+    });
+  }
+  if (!isPrivacyOptOut(targetWin) && isProductionHost(targetWin)) {
+    initGa4(targetWin);
+    loadPlausible(targetWin, targetDoc);
+    loadClarity(targetWin, targetDoc);
+  }
+  if (typeof targetDoc.addEventListener === 'function') {
+    targetDoc.addEventListener('click', (event) => {
+      const target = event && event.target;
+      const el = target && typeof target.closest === 'function'
+        ? target.closest('a[download],[data-shipsite-export]')
+        : null;
+      if (!el) return;
+      const subject = getPageSubject(targetDoc);
+      const exportProps = subject ? { subject } : {};
+      trackEvent('export', exportProps, { win: targetWin, doc: targetDoc, beacon: true });
+    });
+  }
+  trackPageView(targetWin, targetDoc);
+  return true;
+}
+if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__apSkipAutoInit) {
+  initAnalytics(window, document);
+}
+`;
+}
 const lastUpdated = 'May 9, 2026';
 const trademarkNotice = 'AP® and Advanced Placement® are trademarks registered by College Board. This website is not affiliated with, endorsed by, or sponsored by College Board. College Board is not affiliated with, and does not endorse, this website or calculator. This site provides independent, unofficial score estimates for informational and planning purposes only.';
 
@@ -18,6 +677,7 @@ function absoluteUrl(path) {
 }
 
 function pageShell({ title, description, path, body, schema = [], nav = 'default' }) {
+  const appAssetVersion = resolveAppAssetVersion(currentBuildMarker || resolveBuildMarker());
   const canonical = absoluteUrl(path);
   const schemaTags = schema.map((item) => `<script type="application/ld+json">${JSON.stringify(item)}</script>`).join('\n  ');
   return `<!doctype html>
@@ -40,13 +700,13 @@ function pageShell({ title, description, path, body, schema = [], nav = 'default
   <meta name="twitter:description" content="${escapeHtml(description)}">
   <link rel="stylesheet" href="/assets/styles.css?v=v8-seo-hardening">
   ${schemaTags}
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-8YKL96LGT4"></script>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=${escapeHtml(analyticsTags.ga4)}"></script>
 </head>
 <body>
   ${siteHeader(nav, path)}
   <main>${body}</main>
   ${siteFooter()}
-  <script type="module" src="/assets/app.js?v=v8-seo-hardening"></script>
+  <script type="module" src="/assets/app.js?v=${escapeHtml(appAssetVersion)}"></script>
 </body>
 </html>`;
 }
@@ -946,7 +1606,7 @@ function subjectPage(subject) {
   </div>
   ${heroDashboardVisual(subject, sampleResult)}
 </section>
-<section class="section calculator-workspace${isApush ? ' apush-workspace v5-apush-workspace' : ''}" data-calculator data-subject="${data}" id="calculator">
+<section class="section calculator-workspace${isApush ? ' apush-workspace v5-apush-workspace' : ''}" data-calculator data-shipsite-manual-tasks data-subject="${data}" id="calculator">
   <div class="calculator-card">
     <div class="card-kicker">Enter scores</div>
     <form class="input-grid" aria-label="${escapeHtml(subject.shortName)} score inputs">${inputs}</form>
@@ -1015,7 +1675,19 @@ function policyPage({ title, description, path, body }) {
   });
 }
 
-export function sitePages() {
+export function sitePages(options = {}) {
+  const previousBuildMarker = currentBuildMarker;
+  if (options && Object.prototype.hasOwnProperty.call(options, 'buildMarker')) {
+    currentBuildMarker = sanitizeBuildMarker(options.buildMarker);
+  }
+  try {
+    return buildSitePages();
+  } finally {
+    currentBuildMarker = previousBuildMarker;
+  }
+}
+
+function buildSitePages() {
   return [
     { path: 'index.html', html: homePage() },
     { path: 'ap-score-calculator-2026/index.html', html: hubPage() },
