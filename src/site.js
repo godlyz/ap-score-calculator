@@ -1,4 +1,4 @@
-import { buildStudyPlan, calculateScore, conversionRows, maxComposite, subjects } from './scoreEngine.js';
+import { buildStudyPlan, calculateScore, conversionRows, maxComposite, sectionDiagnostics, subjects } from './scoreEngine.js';
 
 export const siteOrigin = (process.env.SITE_ORIGIN || 'https://apscorecalculator.store').replace(/\/$/, '');
 const lastUpdated = 'May 9, 2026';
@@ -745,6 +745,264 @@ function hubTargetPlannerPreview() {
 </section>`;
 }
 
+function sectionUnit(section) {
+  if (section.key === 'mcq') return { singular: 'question', plural: 'questions' };
+  if (section.key === 'create') return { singular: 'estimated rubric point', plural: 'estimated rubric points' };
+  if (section.label && section.label.toLowerCase().includes('scaled')) {
+    return { singular: 'scaled point', plural: 'scaled points' };
+  }
+  return { singular: 'rubric point', plural: 'rubric points' };
+}
+
+function hubFormulaText(subject) {
+  const max = maxComposite(subject);
+  const rawMax = subject.sections.reduce((sum, s) => sum + s.max * s.weight, 0);
+  const rawMaxLabel = Number(rawMax.toFixed(2));
+  if (subject.compositeModel === 'weighted-100') {
+    const parts = subject.sections.map((s) => `${s.label} (${s.max} raw max, ${s.weight}% weight)`).join(' + ');
+    return `Formula (src/scoreEngine.js, weighted-100): Composite = sum of round1((raw / max) × weight) across ${parts}. Max composite = ${max} composite points.`;
+  }
+  const parts = subject.sections.map((s) => `(${s.label} × ${s.weight})`).join(' + ');
+  const scaleSuffix = Math.abs(rawMax - max) < 0.001 ? '' : ` × ${max}`;
+  return `Formula (src/scoreEngine.js): Composite = floor((${parts}) / ${rawMaxLabel}${scaleSuffix}). Max composite = ${max} composite points.`;
+}
+
+function renderHubCutoffTable(subjectName, max, rows) {
+  return `<table>
+    <caption>Unofficial estimated composite cutoff ranges for ${escapeHtml(subjectName)} (max ${max} composite points; not an official College Board conversion table)</caption>
+    <thead><tr><th>Estimated AP Score</th><th>Unofficial composite range</th><th>Units</th><th>Planning interpretation</th></tr></thead>
+    <tbody>${rows.map((row) => `<tr><td><strong>AP ${row.apScore}</strong></td><td>${escapeHtml(row.range)}</td><td>composite points</td><td>${row.apScore === 5 ? 'Top estimated band; maintain buffer above cutoff.' : row.apScore === 4 ? 'Strong estimated band; watch rubric and equating margin.' : row.apScore === 3 ? 'Passing planning range; many colleges consider 3+ for credit.' : 'Below typical passing range; prioritize weakest section.'}</td></tr>`).join('')}</tbody>
+  </table>`;
+}
+
+function buildHubEnrichmentBlocks() {
+  const calcAb = subjects.find((item) => item.slug === 'ap-calculus-ab');
+  if (!calcAb) {
+    throw new Error('Missing ap-calculus-ab subject in src/scoreEngine.js');
+  }
+
+  const workedInputs = { mcq: 34, frq: 38 };
+  const workedResult = calculateScore('ap-calculus-ab', workedInputs);
+  const workedDiagnostics = sectionDiagnostics(calcAb, workedInputs);
+  const workedMcq = workedDiagnostics.find((item) => item.key === 'mcq');
+  const workedFrq = workedDiagnostics.find((item) => item.key === 'frq');
+  const workedRawSum = Number((workedInputs.mcq * 1.2 + workedInputs.frq * 1).toFixed(1));
+  const workedMax = maxComposite(calcAb);
+  const workedRows = conversionRows(calcAb);
+  const whatIfInputs = { mcq: 34, frq: 42 };
+  const whatIfRawSum = Number((whatIfInputs.mcq * 1.2 + whatIfInputs.frq * 1).toFixed(1));
+  const whatIfResult = calculateScore('ap-calculus-ab', whatIfInputs);
+
+  if (
+    workedResult.composite !== 78
+    || workedResult.predictedScore !== 4
+    || workedResult.needed[5] !== 4
+    || whatIfResult.composite !== 82
+    || whatIfResult.predictedScore !== 5
+  ) {
+    throw new Error('Worked example verification failed against src/scoreEngine.js');
+  }
+
+  const hubSubjectsPayload = subjects.map((subject) => ({
+    slug: subject.slug,
+    name: subject.name,
+    shortName: subject.shortName,
+    title: subject.title,
+    group: subjectCategory(subject),
+    compositeModel: subject.compositeModel || 'scaled',
+    maxComposite: maxComposite(subject),
+    sections: subject.sections.map((section) => {
+      const unit = sectionUnit(section);
+      return {
+        key: section.key,
+        label: section.label,
+        max: section.max,
+        weight: section.weight,
+        unitSingular: unit.singular,
+        unitPlural: unit.plural
+      };
+    }),
+    cutoffs: subject.cutoffs,
+    confidence: subject.confidence,
+    formula: hubFormulaText(subject),
+    rows: conversionRows(subject)
+  }));
+
+  const defaultHubSubject = hubSubjectsPayload.find((item) => item.slug === 'ap-calculus-ab');
+  const subjectOptionsHtml = ['STEM', 'English', 'Social Science'].map((group) => {
+    const options = hubSubjectsPayload
+      .filter((item) => item.group === group)
+      .map((item) => `<option value="${escapeHtml(item.slug)}"${item.slug === 'ap-calculus-ab' ? ' selected' : ''}>${escapeHtml(item.name)} (${escapeHtml(item.shortName)})</option>`)
+      .join('');
+    return `<optgroup label="${escapeHtml(group)}">${options}</optgroup>`;
+  }).join('');
+
+  const directAnswerBlock = `<section id="how-ap-scoring-works" class="section hub-direct-answer" aria-label="How 2026 AP exam scores are calculated">
+  <div class="section-heading">
+    <p class="eyebrow">Direct answer · 2026 AP scoring rules</p>
+    <h2>How 2026 AP exam scores are calculated</h2>
+  </div>
+  <p class="hub-direct-lead">Every 2026 AP exam score converts your raw Multiple-Choice (MCQ) and Free-Response (FRQ) section points into a weighted composite score, then maps that composite to the College Board's 1–5 AP scale. Official section formats, question counts, and section weights come from College Board AP Central Course and Exam Descriptions (CEDs), while exact cutoffs for scores of 1, 2, 3, 4, and 5 are set each year through post-exam equating and are not published in advance. Every calculator on this site uses transparent, unofficial composite cutoff estimates for study planning—not official College Board score results.</p>
+  <div class="seo-support-grid hub-answer-grid">
+    <article>
+      <span>1 · Official section weights (MCQ + FRQ)</span>
+      <p>Most AP exams combine machine-scored Multiple-Choice questions (counted in questions correct) with rubric-scored Free-Response or essay sections (counted in rubric points). Math and science exams such as AP Calculus AB split weight 50% MCQ (45 questions) and 50% FRQ (6 questions totaling 54 rubric points), while history and English exams use multi-part section weights published on College Board AP Central.</p>
+    </article>
+    <article>
+      <span>2 · Weighted composite calculation</span>
+      <p>Raw points carry different scales across sections, so weighting converts every section into a shared composite unit before adding. In AP Calculus AB, multiplying 45 MCQ questions by 1.2 and 54 FRQ rubric points by 1.0 creates two equal 54-point halves (108 composite points max); in APUSH, MCQ, SAQ, DBQ, and LEQ convert into a 100-point weighted composite.</p>
+    </article>
+    <article>
+      <span>3 · Composite to 1–5 scale (unofficial cutoffs)</span>
+      <p>College Board reports final AP scores on a 1–5 scale, and many U.S. colleges grant credit or placement for scores of 3 and above. Because official equating shifts boundaries each year, every 1–5 composite cutoff shown in this AP score calculator is an unofficial planning estimate—treat near-cutoff scores as a range and add buffer points before exam day.</p>
+    </article>
+  </div>
+  <div class="hub-source-box">
+    <strong>Primary College Board sources (verified against repository evidence pack, May 17, 2026)</strong>
+    <ul class="hub-source-list">
+      <li>Official exam formats, section weights, and scoring guidelines: <a href="https://apcentral.collegeboard.org/courses" target="_blank" rel="noopener noreferrer">College Board AP Central — AP Courses &amp; Exams</a> and <a href="https://apcentral.collegeboard.org/courses/how-ap-develops-courses-and-exams/course-changes-overview" target="_blank" rel="noopener noreferrer">AP Course Changes Overview</a>.</li>
+      <li>2026 AP Exams administration window: May 4–8 and May 11–15, 2026 (<a href="https://apcentral.collegeboard.org/exam-administration-ordering-scores/exam-dates" target="_blank" rel="noopener noreferrer">AP Central Exam Dates</a>); 2026 AP scores available starting Monday, July 6, 2026 (<a href="https://apstudents.collegeboard.org/view-scores" target="_blank" rel="noopener noreferrer">College Board View AP Scores</a>).</li>
+      <li>1–5 scale context and historical outcome tables: <a href="https://apstudents.collegeboard.org/about-ap-scores" target="_blank" rel="noopener noreferrer">About AP Scores</a> and <a href="https://apstudents.collegeboard.org/about-ap-scores/score-distributions" target="_blank" rel="noopener noreferrer">College Board Score Distributions</a> (historical aggregate percentages of 1s–5s, not calculator cutoffs).</li>
+    </ul>
+  </div>
+</section>`;
+
+  const hubCalculatorBlock = `<section id="hub-calculator" class="section hub-calculator-section" data-hub-calculator data-hub-subjects="${escapeHtml(JSON.stringify(hubSubjectsPayload))}" aria-label="Interactive 2026 AP score calculator">
+  <div class="section-heading">
+    <p class="eyebrow">Interactive AP score calculator</p>
+    <h2>Estimate your 2026 AP composite score</h2>
+    <p>Choose any of the 16 supported AP subjects below and enter raw practice-test section points to run the exact <code>src/scoreEngine.js</code> formula used on each dedicated subject page. Required inputs are separated from computed results, and missing or invalid values clear previous output instead of producing a partial score.</p>
+  </div>
+  <div class="hub-calc-card">
+    <div class="hub-calc-inputs-col">
+      <div class="card-kicker">Required inputs</div>
+      <div class="hub-select-wrap">
+        <label for="hub-subject-select">AP subject</label>
+        <select id="hub-subject-select" data-hub-subject-select aria-label="Choose an AP subject">${subjectOptionsHtml}</select>
+      </div>
+      <form class="hub-calc-form" data-hub-form novalidate>
+        <div class="input-grid hub-input-grid" data-hub-inputs>
+          <label><span class="field-title">Multiple Choice</span><span class="field-range">0–45 questions</span><input aria-label="AP Calculus AB Multiple Choice (0 to 45 questions)" inputmode="numeric" type="number" min="0" max="45" step="1" data-key="mcq" data-max="45" data-field-label="Multiple Choice" data-unit-singular="question" data-unit-plural="questions" placeholder="0–45"></label>
+          <label><span class="field-title">Free Response</span><span class="field-range">0–54 rubric points</span><input aria-label="AP Calculus AB Free Response (0 to 54 rubric points)" inputmode="numeric" type="number" min="0" max="54" step="1" data-key="frq" data-max="54" data-field-label="Free Response" data-unit-singular="rubric point" data-unit-plural="rubric points" placeholder="0–54"></label>
+        </div>
+        <p class="input-helper" data-hub-helper>Required inputs for AP Calculus AB: Multiple Choice 0–45 questions, Free Response 0–54 rubric points. Every required section must have a whole number before a score is calculated.</p>
+        <div class="cta-row hub-calc-actions">
+          <button type="button" class="button secondary" data-hub-clear>Clear inputs</button>
+          <a class="button secondary" data-hub-subject-link href="/ap-calculus-ab-score-calculator/">Open full AP Calc AB page</a>
+        </div>
+      </form>
+    </div>
+    <div class="result-panel hub-result-panel" aria-live="polite">
+      <span class="card-kicker">Computed estimate (decoded output)</span>
+      <span class="label">Estimated AP score</span>
+      <strong data-hub-score>—</strong>
+      <p data-hub-composite>Enter raw points for every required section to calculate an unofficial estimate.</p>
+      <p class="validation-message" data-hub-validation role="alert" hidden></p>
+      <p class="hub-result-status" data-hub-status>Waiting for complete required inputs. Missing or unknown values do not produce a derived score.</p>
+      <ul data-hub-needed aria-label="Estimated composite points needed for target AP scores"></ul>
+      <div class="hub-breakdown" data-hub-breakdown hidden></div>
+      <div class="hub-formula-box" data-hub-formula>
+        <strong>Active model &amp; primary source</strong>
+        <p>${escapeHtml(defaultHubSubject.formula)}</p>
+        <p>Exam format reference: College Board AP Central Course and Exam Description (AP Calculus AB). Cutoff ranges are unofficial planning estimates from src/scoreEngine.js.</p>
+      </div>
+      <p class="microcopy">Unofficial estimate. Inputs stay local in your browser and are not stored. Not affiliated with College Board.</p>
+    </div>
+  </div>
+  <div class="table-wrap hub-cutoff-wrap" data-hub-cutoffs>${renderHubCutoffTable(defaultHubSubject.name, defaultHubSubject.maxComposite, defaultHubSubject.rows)}</div>
+</section>`;
+
+  const workedExampleBlock = `<section id="worked-example" class="section hub-worked-example" aria-label="Worked AP Calculus AB score calculation example">
+  <div class="section-heading">
+    <p class="eyebrow">Worked example · verified against src/scoreEngine.js</p>
+    <h2>Worked AP score calculation: AP Calculus AB (MCQ + FRQ)</h2>
+    <p>Follow one concrete AP Calculus AB practice test from raw section inputs to a weighted composite and estimated 1–5 AP score. Every output below is independently verified against <code>calculateScore('ap-calculus-ab', { mcq: 34, frq: 38 })</code> in <code>src/scoreEngine.js</code>.</p>
+  </div>
+  <div class="hub-source-box">
+    <strong>Primary source &amp; formula</strong>
+    <p><strong>Official exam format:</strong> College Board AP Central — AP Calculus AB Course and Exam Description (<a href="https://apcentral.collegeboard.org/courses" target="_blank" rel="noopener noreferrer">apcentral.collegeboard.org/courses</a>, verified May 17, 2026): Section I Multiple Choice has 45 questions (50% of exam score); Section II Free Response has 6 questions scored up to 9 rubric points each for 54 rubric points (50% of exam score).</p>
+    <p><strong>Calculator model (<code>src/scoreEngine.js</code>, <code>ap-calculus-ab</code>):</strong> <code>Composite = floor(((MCQ × 1.2) + (FRQ × 1.0)) / 108 × 108)</code> out of <strong>${workedMax} composite points</strong>. Unofficial estimated cutoffs: AP 1 (${workedRows[4].range}), AP 2 (${workedRows[3].range}), AP 3 (${workedRows[2].range}), AP 4 (${workedRows[1].range}), AP 5 (${workedRows[0].range}) composite points.</p>
+  </div>
+  <div class="hub-io-grid">
+    <article class="hub-io-card">
+      <p class="eyebrow">Required inputs</p>
+      <h3>Practice exam raw scores</h3>
+      <ul class="hub-io-list">
+        <li><span>Subject</span><strong>AP Calculus AB (<code>ap-calculus-ab</code>)</strong><em>Two required whole-number inputs; equal 50% / 50% section weighting.</em></li>
+        <li><span>Multiple Choice (MCQ)</span><strong>${workedInputs.mcq} / 45 questions correct</strong><em>Unit: questions · Allowed range: 0–45 questions · Weight: 1.2 composite points per question (54 composite points max).</em></li>
+        <li><span>Free Response (FRQ)</span><strong>${workedInputs.frq} / 54 rubric points earned</strong><em>Unit: rubric points · Allowed range: 0–54 rubric points · Weight: 1.0 composite point per rubric point (54 composite points max).</em></li>
+      </ul>
+    </article>
+    <article class="hub-io-card">
+      <p class="eyebrow">Computed outputs (decoded values)</p>
+      <h3>Step-by-step verified result</h3>
+      <ul class="hub-io-list">
+        <li><span>Step 1 · MCQ weighted points</span><strong>${workedInputs.mcq} questions × 1.2 = ${workedMcq.weightedEarned.toFixed(1)} / ${workedMcq.weightedMax.toFixed(1)} composite points</strong><em>${workedMcq.accuracyPct}% MCQ accuracy · ${workedMcq.weightedLost.toFixed(1)} weighted composite points left on the table.</em></li>
+        <li><span>Step 2 · FRQ weighted points</span><strong>${workedInputs.frq} rubric points × 1.0 = ${workedFrq.weightedEarned.toFixed(1)} / ${workedFrq.weightedMax.toFixed(1)} composite points</strong><em>${workedFrq.accuracyPct}% FRQ accuracy · ${workedFrq.weightedLost.toFixed(1)} weighted composite points left on the table.</em></li>
+        <li><span>Step 3 · Sum, scale &amp; floor</span><strong>${workedMcq.weightedEarned.toFixed(1)} + ${workedFrq.weightedEarned.toFixed(1)} = ${workedRawSum.toFixed(1)} → floor((${workedRawSum.toFixed(1)} / ${workedMax}) × ${workedMax}) = ${workedResult.composite} / ${workedMax} composite points</strong><em>Unit: composite points (unofficial scale 0–${workedMax}).</em></li>
+        <li><span>Step 4 · Unofficial 1–5 band &amp; gaps</span><strong>Estimated AP Score: ${workedResult.predictedScore} · Gap to AP 5: ${workedResult.needed[5]} composite points</strong><em>${escapeHtml(workedResult.nextAction)} (AP 3 gap: ${workedResult.needed[3]} pts · AP 4 gap: ${workedResult.needed[4]} pts · AP 5 cutoff: ${calcAb.cutoffs[5]} composite points).</em></li>
+      </ul>
+    </article>
+  </div>
+  <div class="table-wrap hub-worked-table-wrap">
+    <table>
+      <thead><tr><th>Stage</th><th>Input or formula</th><th>Units</th><th>Verified value</th></tr></thead>
+      <tbody>
+        <tr><td>MCQ input</td><td>Raw correct answers</td><td>questions (0–45)</td><td>${workedInputs.mcq} questions</td></tr>
+        <tr><td>FRQ input</td><td>Raw rubric total across 6 FRQs</td><td>rubric points (0–54)</td><td>${workedInputs.frq} rubric points</td></tr>
+        <tr><td>MCQ weighted</td><td><code>34 × 1.2</code></td><td>composite points (max 54)</td><td>${workedMcq.weightedEarned.toFixed(1)} composite points</td></tr>
+        <tr><td>FRQ weighted</td><td><code>38 × 1.0</code></td><td>composite points (max 54)</td><td>${workedFrq.weightedEarned.toFixed(1)} composite points</td></tr>
+        <tr><td>Composite output</td><td><code>floor((${workedRawSum.toFixed(1)} / ${workedMax}) × ${workedMax})</code></td><td>composite points (0–${workedMax})</td><td><strong>${workedResult.composite} / ${workedMax} composite points (Estimated AP ${workedResult.predictedScore})</strong></td></tr>
+        <tr><td>What-if check (+4 FRQ)</td><td><code>floor((${whatIfRawSum.toFixed(1)} / ${workedMax}) × ${workedMax})</code> with 34 MCQ, 42 FRQ</td><td>composite points (0–${workedMax})</td><td><strong>${whatIfResult.composite} / ${workedMax} composite points (Estimated AP ${whatIfResult.predictedScore})</strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="cta-row">
+    <a class="button" href="?subject=ap-calculus-ab&amp;mcq=34&amp;frq=38#hub-calculator" data-hub-preset="ap-calculus-ab" data-hub-preset-inputs="mcq:34,frq:38">Load this worked example into the interactive calculator</a>
+    <a class="button secondary" href="/ap-calculus-ab-score-calculator/">Open full AP Calculus AB calculator &amp; study plan</a>
+  </div>
+</section>`;
+
+  const specialtyBlock = `<section id="cybersecurity-seminar-guidance" class="section hub-specialty-guidance" aria-label="AP Cybersecurity and AP Seminar score estimation guidance">
+  <div class="section-heading">
+    <p class="eyebrow">Additional 2026 AP exam guidance</p>
+    <h2>AP Cybersecurity and AP Seminar score estimation</h2>
+    <p>Students looking for an AP Cybersecurity score calculator or an AP Seminar exam calculator face the same gap: College Board does not publish fixed raw-to-1–5 cutoff tables in advance, and newer career-pathway or portfolio-based AP courses do not fit a single generic curve. Use the subject-specific guidance below to estimate progress transparently without relying on made-up cutoffs.</p>
+  </div>
+  <div class="hub-specialty-grid">
+    <article class="hub-specialty-card">
+      <p class="eyebrow">AP Cybersecurity score calculator guide</p>
+      <h3>How to estimate AP Cybersecurity practice scores responsibly</h3>
+      <p>AP Cybersecurity is part of College Board's newer AP Career Kickstart pathway. Because official assessment blueprints, question counts, and section weights for newly launched AP courses can evolve, verify the active exam format on <a href="https://apcentral.collegeboard.org/courses" target="_blank" rel="noopener noreferrer">College Board AP Central</a> and the <a href="https://apcentral.collegeboard.org/courses/how-ap-develops-courses-and-exams/course-changes-overview" target="_blank" rel="noopener noreferrer">AP Course Changes Overview</a> before setting target raw scores.</p>
+      <p>College Board sets 1–5 cutoffs after each administration, and newly introduced AP courses do not have multi-year score-distribution histories. Rather than fabricating unofficial AP Cybersecurity cutoffs, track your practice MCQ and FRQ percentages separately once your teacher confirms the official section weights (<code>earned / max × section weight</code>), and leave a wider buffer than you would on long-established AP exams.</p>
+      <p>Use the interactive AP score calculator above to inspect how weighted MCQ + FRQ composites translate raw points into 1–5 planning bands across supported models, or compare a computing-focused AP layout in the AP CSP calculator.</p>
+      <div class="hub-specialty-links">
+        <a class="button secondary" href="#hub-calculator" data-hub-focus="select">Open interactive AP score calculator</a>
+        <a class="hub-inline-link" href="/ap-csp-score-calculator/">Compare AP CSP calculator</a>
+        <a class="hub-inline-link" href="#worked-example">See 50/50 weighted math</a>
+      </div>
+    </article>
+    <article class="hub-specialty-card">
+      <p class="eyebrow">AP Seminar exam calculator guide</p>
+      <h3>How to estimate AP Seminar performance tasks and end-of-course exams</h3>
+      <p>An AP Seminar exam calculator works differently from an MCQ-heavy AP test because AP Seminar combines through-course performance tasks—Performance Task 1 (Individual Research Report and Team Multimedia Presentation) and Performance Task 2 (Individual Written Argument and Individual Multimedia Presentation)—with the End-of-Course Exam (Part A and Part B written analysis).</p>
+      <p>Official AP Seminar component weights, rubrics, and May 2026 administration dates are published on <a href="https://apcentral.collegeboard.org/courses" target="_blank" rel="noopener noreferrer">College Board AP Central</a> and <a href="https://apcentral.collegeboard.org/exam-administration-ordering-scores/exam-dates" target="_blank" rel="noopener noreferrer">AP Central Exam Dates</a>, with 2026 scores releasing starting July 6, 2026 (<a href="https://apstudents.collegeboard.org/view-scores" target="_blank" rel="noopener noreferrer">View AP Scores</a>). Because AP Seminar is not one of the 16 dedicated subject models in <code>src/scoreEngine.js</code> and official boundaries are set after annual reading, this site does not publish fabricated AP Seminar cutoff charts.</p>
+      <p>Score each rubric row against teacher feedback, convert each component into its AP Central percentage share, and build extra cushion when your practice total sits near a 3/4 or 4/5 boundary. You can jump straight into the interactive calculator on this page to test how multi-component rubric weights behave across AP rubric models.</p>
+      <div class="hub-specialty-links">
+        <a class="button secondary" href="#hub-calculator" data-hub-focus="select">Jump to the interactive AP score calculator</a>
+        <a class="hub-inline-link" href="/ap-lang-score-calculator/">Compare rubric weighting in AP Lang</a>
+        <a class="hub-inline-link" href="/apush-score-calculator/">Compare multi-part weighting in APUSH</a>
+      </div>
+    </article>
+  </div>
+</section>`;
+
+  return {
+    topBlocks: `${directAnswerBlock}\n${hubCalculatorBlock}\n${workedExampleBlock}`,
+    specialtyBlock
+  };
+}
+
 function homePage() {
   const faqs = homepageFaqs();
   const body = `
@@ -849,6 +1107,7 @@ ${hubInternalLinksSection()}
 
 function hubPage() {
   const faqs = hubFaqs();
+  const { topBlocks, specialtyBlock } = buildHubEnrichmentBlocks();
   const body = `
 <section class="hero hub-hero">
   <div class="hero-copy-block">
@@ -878,6 +1137,7 @@ function hubPage() {
   <p>Subject matrix</p>
   <div class="quick-links"><a href="#stem">STEM</a><a href="#english">English</a><a href="#social-science">Social Science</a><a href="#planning-support">Planning context</a><a href="/apush-score-calculator/">APUSH</a></div>
 </section>
+${topBlocks}
 <section id="subjects" class="section hub-directory">
   <div class="section-heading">
     <p class="eyebrow">All-subject matrix</p>
@@ -888,6 +1148,7 @@ function hubPage() {
     ${hubSubjectMatrix()}
   </div>
 </section>
+${specialtyBlock}
 ${hubTargetPlannerPreview()}
 ${hubDiscoverySection()}
 ${hubGenericFaqsSection()}
