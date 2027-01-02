@@ -1,6 +1,6 @@
 import { mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { siteOrigin, sitePages } from '../src/site.js';
+import { analyticsTags, buildMeasurementClientScript, resolveBuildMarker, siteOrigin, sitePages } from '../src/site.js';
 
 const root = new URL('../', import.meta.url).pathname;
 const dist = join(root, 'dist');
@@ -64,12 +64,15 @@ html[data-theme=dark] .priority-card{background:color-mix(in srgb,var(--surface)
 
 `;
 
-const app = `import { buildStudyPlan, calculateScore } from '/src/scoreEngine.js';
-window.dataLayer=window.dataLayer||[];
-function gtag(){window.dataLayer.push(arguments);}
-window.gtag=gtag;
-gtag('js',new Date());
-gtag('config','G-8YKL96LGT4');
+const buildMarker = resolveBuildMarker();
+const measurementClient = buildMeasurementClientScript({ analytics: analyticsTags, buildMarker });
+const appHeader = `import { buildStudyPlan, calculateScore } from '/src/scoreEngine.js';\n${measurementClient}`;
+const appBody = `void 0
+void 0
+void 0
+void 0
+void 0
+void 0
 const bandColors={5:'#2A9D8F',4:'#4DAA57',3:'#E9C46A',2:'#F4A261',1:'#E76F51'};
 function initThemeToggle(){const btn=document.querySelector('[data-theme-toggle]');const label=document.querySelector('[data-theme-label]');const icon=document.querySelector('[data-theme-icon]');const prefersDark=()=>window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;const stored=()=>{try{return localStorage.getItem('theme');}catch(e){return null;}};const save=(mode)=>{try{localStorage.setItem('theme',mode);}catch(e){}};const normalize=(mode)=>mode==='dark'||mode==='light'||mode==='system'?mode:'system';const resolved=(mode)=>normalize(mode)==='system'?(prefersDark()?'dark':'light'):normalize(mode);const apply=(mode)=>{const next=normalize(mode);const actual=resolved(next);document.documentElement.dataset.theme=actual;document.documentElement.dataset.themeMode=next;save(next);if(label)label.textContent=next==='system'?'System':next==='dark'?'Dark':'Light';if(icon)icon.textContent=next==='system'?'◐':next==='dark'?'☾':'☀';if(btn){const following=next==='system'?'light':next==='light'?'dark':'system';btn.setAttribute('aria-label','Theme: '+(next==='system'?'System':next==='dark'?'Dark':'Light')+'. Switch to '+(following==='system'?'system preference':following+' mode'));btn.setAttribute('aria-pressed',actual==='dark'?'true':'false');btn.setAttribute('data-theme-mode',next);}};let current=normalize(stored());if(btn&&!btn.dataset.themeBound){btn.addEventListener('click',(event)=>{event.preventDefault();const mode=normalize(document.documentElement.dataset.themeMode||current);current=mode==='system'?'light':mode==='light'?'dark':'system';apply(current);});btn.dataset.themeBound='true';}apply(current);const mq=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)');const onSystemChange=()=>{if(normalize(document.documentElement.dataset.themeMode)==='system')apply('system');};if(mq){if(mq.addEventListener)mq.addEventListener('change',onSystemChange);else if(mq.addListener)mq.addListener(onSystemChange);}window.__apApplyTheme=apply;window.__apToggleTheme=()=>{const mode=normalize(document.documentElement.dataset.themeMode||current);current=mode==='system'?'light':mode==='light'?'dark':'system';apply(current);return false;};}
 initThemeToggle();
@@ -82,12 +85,132 @@ function renderDiagnostics(plan){return plan.diagnostics.map(item=>'<div class="
 function renderGains(plan){return plan.gainOptions.map(option=>'<li><strong>'+esc(option.label)+'</strong><span>'+esc(option.description)+'</span></li>').join('');}
 function renderTimelines(plan){return plan.timelines.map(t=>'<article class="timeline-card" data-study-timeline="'+t.weeks+'"><span>'+t.weeks+' weeks</span><h4>'+esc(t.title)+'</h4><ul>'+t.actions.map(action=>'<li>'+esc(action)+'</li>').join('')+'</ul></article>').join('');}
 function syncStudyPlan(root,subject,values){const doc=root.ownerDocument||document;const panels=[...doc.querySelectorAll('[data-study-plan]')].filter(panel=>{const owner=panel.closest('[data-subject]');return !owner||owner===root||owner.dataset.subject===root.dataset.subject;});for(const panel of panels){const plan=buildStudyPlan(subject.slug,values);const status=panel.querySelector('[data-study-status]');const gap=panel.querySelector('[data-study-gap]');const gapCopy=panel.querySelector('[data-study-gap-copy]');const focusTitle=panel.querySelector('[data-study-focus-title]');const focus=panel.querySelector('[data-study-focus]');const diagnostics=panel.querySelector('[data-study-diagnostics]');const gains=panel.querySelector('[data-study-gains]');const timelines=panel.querySelector('[data-study-timelines]');if(status)status.textContent=plan.status;if(gap)gap.textContent=plan.targetLabel;if(gapCopy)gapCopy.textContent=plan.gapText;if(focusTitle)focusTitle.textContent=plan.weakest.label;if(focus)focus.textContent=plan.focus;if(diagnostics)diagnostics.innerHTML=renderDiagnostics(plan);if(gains)gains.innerHTML=renderGains(plan);if(timelines)timelines.innerHTML=renderTimelines(plan);}}
-function initCalculator(root){const subject=JSON.parse(root.dataset.subject);const inputs=[...root.querySelectorAll('input')];const score=root.querySelector('[data-result-score]');const composite=root.querySelector('[data-result-composite]');const needed=root.querySelector('[data-result-needed]');const explanation=root.querySelector('[data-result-explanation]');const validation=root.querySelector('[data-validation-message]');let adjustments=[];function setValidation(message){if(!validation)return;if(message){validation.hidden=false;validation.textContent=message;}else{validation.hidden=true;validation.textContent='';}}function label(input){return input.closest('label').querySelector('.field-title')?.textContent.trim()||input.previousElementSibling.textContent.trim();}function normalize(input){const max=Number(input.dataset.max);const raw=input.value;if(raw==='')return '';const value=Number(raw);if(!Number.isFinite(value)){setValidation('Please enter a valid number for '+label(input)+'.');input.value='';return '';}const clamped=Math.min(Math.max(Math.round(value),0),max);if(String(clamped)!==raw){input.value=String(clamped);adjustments.push(label(input)+' was adjusted to '+clamped);}return input.value;}function update(){adjustments=[];const values=Object.fromEntries(inputs.map(input=>[input.dataset.key,normalize(input)]));const hasAny=inputs.some(input=>input.value!=='');if(!hasAny){score.textContent='Enter scores';composite.textContent='Estimated Composite Score will appear here.';if(explanation)explanation.textContent='Add your raw points to see the score band, weakest section, and study gap.';needed.innerHTML='';setValidation('');syncDashboard(root,subject,calculateScore(subject.slug,{}));syncStudyPlan(root,subject,{});return;}const result=calculateScore(subject.slug,values);const plan=buildStudyPlan(subject.slug,values);score.textContent=result.predictedScore;composite.textContent='Estimated Composite Score: '+result.composite+' / '+result.maxComposite;if(explanation)explanation.textContent='Next target: '+plan.targetLabel+' · Need '+plan.gapText.replace(/^Your next target is AP \d+\. /,'')+' Best next focus: '+plan.weakest.label+'.';needed.innerHTML=[3,4,5].map(target=>'<li><span>AP '+target+'</span><strong>'+result.needed[target]+'</strong></li>').join('');setValidation(adjustments.length?adjustments.join('; '):'');syncDashboard(root,subject,result);syncStudyPlan(root,subject,values);}inputs.forEach(input=>{input.addEventListener('input',update);input.addEventListener('change',update);});update();requestAnimationFrame(update);setTimeout(update,0);window.addEventListener('pageshow',update);}
+function initCalculator(root){
+  if(root.setAttribute)root.setAttribute('data-shipsite-manual-tasks','');
+  const subject=JSON.parse(root.dataset.subject);
+  const inputs=[...root.querySelectorAll('input')];
+  const score=root.querySelector('[data-result-score]');
+  const composite=root.querySelector('[data-result-composite]');
+  const needed=root.querySelector('[data-result-needed]');
+  const explanation=root.querySelector('[data-result-explanation]');
+  const validation=root.querySelector('[data-validation-message]');
+  let adjustments=[];
+  let invalidCount=0;
+  let taskInFlight=false;
+  let taskStartedAt=0;
+  let lastCompletedSignature='';
+  let completeTimer=null;
+  function currentSignature(){return inputs.map(input=>input.value).join('|');}
+  function clearCompleteTimer(){if(completeTimer!=null){clearTimeout(completeTimer);completeTimer=null;}}
+  function emitTaskComplete(signature,useBeacon){
+    clearCompleteTimer();
+    if(!taskInFlight||!signature||signature!==currentSignature()||signature===lastCompletedSignature){taskInFlight=false;return;}
+    taskInFlight=false;
+    lastCompletedSignature=signature;
+    const ms=Math.max(0,Date.now()-taskStartedAt);
+    trackEvent('task_complete',{subject:subject.slug,lane:'device',ms},useBeacon?{beacon:true}:{});
+  }
+  function setValidation(message){if(!validation)return;if(message){validation.hidden=false;validation.textContent=message;}else{validation.hidden=true;validation.textContent='';}}
+  function label(input){return input.closest('label').querySelector('.field-title')?.textContent.trim()||input.previousElementSibling.textContent.trim();}
+  function normalize(input){const max=Number(input.dataset.max);const raw=input.value;if(raw==='')return '';const value=Number(raw);if(!Number.isFinite(value)){invalidCount+=1;setValidation('Please enter a valid number for '+label(input)+'.');input.value='';return '';}const clamped=Math.min(Math.max(Math.round(value),0),max);if(String(clamped)!==raw){input.value=String(clamped);adjustments.push(label(input)+' was adjusted to '+clamped);}return input.value;}
+  function update(fromUser){
+    adjustments=[];
+    invalidCount=0;
+    const values=Object.fromEntries(inputs.map(input=>[input.dataset.key,normalize(input)]));
+    const hasAny=inputs.some(input=>input.value!=='');
+    if(invalidCount>0&&fromUser){
+      clearCompleteTimer();
+      if(!taskInFlight){taskInFlight=true;taskStartedAt=Date.now();trackEvent('task_start',{subject:subject.slug,lane:'device'});}
+      taskInFlight=false;
+      trackEvent('task_error',{subject:subject.slug,reason:'invalid_number'});
+    }
+    if(!hasAny){
+      clearCompleteTimer();
+      taskInFlight=false;
+      lastCompletedSignature='';
+      score.textContent='Enter scores';
+      composite.textContent='Estimated Composite Score will appear here.';
+      if(explanation)explanation.textContent='Add your raw points to see the score band, weakest section, and study gap.';
+      needed.innerHTML='';
+      setValidation(invalidCount===0?'':validation?validation.textContent:'');
+      syncDashboard(root,subject,calculateScore(subject.slug,{}));
+      syncStudyPlan(root,subject,{});
+      return;
+    }
+    try{
+      const result=calculateScore(subject.slug,values);
+      const plan=buildStudyPlan(subject.slug,values);
+      score.textContent=result.predictedScore;
+      composite.textContent='Estimated Composite Score: '+result.composite+' / '+result.maxComposite;
+      if(explanation)explanation.textContent='Next target: '+plan.targetLabel+' · Need '+plan.gapText.replace(/^Your next target is AP \d+\. /,'')+' Best next focus: '+plan.weakest.label+'.';
+      needed.innerHTML=[3,4,5].map(target=>'<li><span>AP '+target+'</span><strong>'+result.needed[target]+'</strong></li>').join('');
+      setValidation(adjustments.length?adjustments.join('; '):'');
+      syncDashboard(root,subject,result);
+      syncStudyPlan(root,subject,values);
+      if(fromUser&&invalidCount===0){
+        const signature=currentSignature();
+        if(!taskInFlight&&signature!==lastCompletedSignature){
+          taskInFlight=true;
+          taskStartedAt=Date.now();
+          trackEvent('task_start',{subject:subject.slug,lane:'device'});
+        }
+        if(taskInFlight){
+          clearCompleteTimer();
+          if(signature===lastCompletedSignature){
+            taskInFlight=false;
+          }else{
+            completeTimer=setTimeout(()=>emitTaskComplete(signature,false),180);
+          }
+        }
+      }
+    }catch(err){
+      if(fromUser){
+        clearCompleteTimer();
+        if(!taskInFlight){taskInFlight=true;taskStartedAt=Date.now();trackEvent('task_start',{subject:subject.slug,lane:'device'});}
+        taskInFlight=false;
+        trackEvent('task_error',{subject:subject.slug,reason:'calculation_failed'});
+      }
+      throw err;
+    }
+  }
+  inputs.forEach(input=>{input.addEventListener('input',()=>update(true));input.addEventListener('change',()=>update(true));});
+  update(false);
+  requestAnimationFrame(()=>update(false));
+  setTimeout(()=>update(false),0);
+  window.addEventListener('pageshow',()=>update(false));
+  window.addEventListener('pagehide',()=>{if(taskInFlight){emitTaskComplete(currentSignature(),true);}});
+}
+if(typeof window!=='undefined'&&typeof document!=='undefined'&&!window.__apSkipAutoInit){initAnalytics();}
 document.querySelectorAll('[data-calculator]').forEach(initCalculator);
 `;
 
+const app = `${appHeader}\n${appBody}`;
+const plausibleOrigin = new URL(analyticsTags.plausible.src).origin;
+const measurementScriptHosts = [
+  'https://www.googletagmanager.com',
+  'https://*.googletagmanager.com',
+  'https://www.google.com',
+  'https://www.clarity.ms',
+  'https://*.clarity.ms',
+  'https://cloudflareinsights.com',
+  'https://static.cloudflareinsights.com',
+  plausibleOrigin
+];
+const measurementConnectHosts = [
+  'https://www.google-analytics.com',
+  'https://*.google-analytics.com',
+  'https://*.analytics.google.com',
+  'https://*.googletagmanager.com',
+  'https://www.google.com',
+  'https://www.clarity.ms',
+  'https://*.clarity.ms',
+  'https://cloudflareinsights.com',
+  'https://static.cloudflareinsights.com',
+  plausibleOrigin
+];
+const cspHeader = `default-src 'self'; script-src 'self' ${measurementScriptHosts.join(' ')}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ${measurementConnectHosts.join(' ')}; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests`;
 await rm(dist, { recursive: true, force: true });
-const pages = sitePages();
+const pages = sitePages({ buildMarker });
 for (const page of pages) {
   const target = join(dist, page.path);
   await mkdir(dirname(target), { recursive: true });
@@ -106,7 +229,7 @@ await writeFile(join(dist, '_headers'), `/*
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://www.googletagmanager.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://www.google-analytics.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
+  Content-Security-Policy: ${cspHeader}
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable

@@ -1,8 +1,602 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { sitePages } from '../src/site.js';
-import { subjects } from '../src/scoreEngine.js';
+import vm from 'node:vm';
+import {
+  analyticsTags,
+  buildEventPayload,
+  buildMeasurementClientScript,
+  buildVendorEventProps,
+  resolveBuildMarker,
+  sanitizeBuildMarker,
+  sitePages
+} from '../src/site.js';
+import { buildStudyPlan, calculateScore, subjects } from '../src/scoreEngine.js';
+
+function createBrowserMock({
+  hostname = 'apscorecalculator.store',
+  pathname = '/',
+  search = '',
+  referrer = '',
+  navigationType = 'navigate',
+  doNotTrack = null,
+  globalPrivacyControl = false,
+  fetchImpl = null,
+  subjectSlug = null
+} = {}) {
+  const createdScripts = [];
+  const headChildren = [];
+  const fetchCalls = [];
+  const beaconCalls = [];
+  const winListeners = {};
+  const docListeners = {};
+  let nextTimerId = 1;
+  const timers = new Map();
+
+  const mockHead = {
+    appendChild(node) {
+      node.parentNode = mockHead;
+      headChildren.push(node);
+      return node;
+    },
+    insertBefore(node, refNode) {
+      node.parentNode = mockHead;
+      const idx = headChildren.indexOf(refNode);
+      if (idx >= 0) headChildren.splice(idx, 0, node);
+      else headChildren.push(node);
+      return node;
+    }
+  };
+
+  function makeScriptElement() {
+    const attrs = {};
+    return {
+      tagName: 'SCRIPT',
+      async: false,
+      defer: false,
+      src: '',
+      parentNode: null,
+      setAttribute(name, value) {
+        attrs[name] = String(value);
+        if (name === 'src') this.src = String(value);
+      },
+      getAttribute(name) {
+        return attrs[name] ?? null;
+      },
+      attrs
+    };
+  }
+
+  headChildren.push({
+    tagName: 'SCRIPT',
+    src: `https://www.googletagmanager.com/gtag/js?id=${analyticsTags.ga4}`,
+    parentNode: mockHead,
+    getAttribute(name) {
+      return name === 'src' ? this.src : null;
+    }
+  });
+
+  let calcRoot = null;
+  if (subjectSlug) {
+    const subject = subjects.find((item) => item.slug === subjectSlug);
+    assert(subject, `unknown subjectSlug ${subjectSlug}`);
+    const inputs = subject.sections.map((section) => {
+      const inputListeners = {};
+      return {
+        dataset: { key: section.key, max: String(section.max) },
+        value: '',
+        listeners: inputListeners,
+        addEventListener(type, fn) {
+          inputListeners[type] = inputListeners[type] || [];
+          inputListeners[type].push(fn);
+        },
+        fire(type) {
+          for (const fn of inputListeners[type] || []) fn({ target: this });
+        },
+        closest() {
+          return { querySelector: () => ({ textContent: section.label }) };
+        },
+        previousElementSibling: { textContent: section.label }
+      };
+    });
+    const elements = {
+      '[data-result-score]': { textContent: '' },
+      '[data-result-composite]': { textContent: '' },
+      '[data-result-needed]': { innerHTML: '' },
+      '[data-result-explanation]': { textContent: '' },
+      '[data-validation-message]': { hidden: true, textContent: '' }
+    };
+    calcRoot = {
+      ownerDocument: null,
+      dataset: { subject: JSON.stringify(subject) },
+      attrs: {},
+      setAttribute(name, value) {
+        this.attrs[name] = String(value);
+      },
+      querySelectorAll(selector) {
+        return selector === 'input' ? inputs : [];
+      },
+      querySelector(selector) {
+        return elements[selector] || null;
+      },
+      inputs,
+      elements
+    };
+  }
+
+  const mockDoc = {
+    head: mockHead,
+    documentElement: { dataset: {}, appendChild: mockHead.appendChild },
+    referrer,
+    listeners: docListeners,
+    addEventListener(type, fn) {
+      docListeners[type] = docListeners[type] || [];
+      docListeners[type].push(fn);
+    },
+    createElement(tag) {
+      assert.equal(tag.toLowerCase(), 'script');
+      const el = makeScriptElement();
+      createdScripts.push(el);
+      return el;
+    },
+    getElementsByTagName(tag) {
+      if (String(tag).toLowerCase() === 'script') return headChildren;
+      return [];
+    },
+    querySelector(selector) {
+      if (selector === '[data-calculator]') return calcRoot;
+      if (selector.includes('clarity.ms/tag/')) {
+        return headChildren.find((el) => String(el.src || '').includes('clarity.ms/tag/')) || null;
+      }
+      if (selector.includes('data-domain=') || selector.includes('plausible')) {
+        return headChildren.find((el) => el.getAttribute && el.getAttribute('data-domain')) || null;
+      }
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === '[data-calculator]') return calcRoot ? [calcRoot] : [];
+      return [];
+    }
+  };
+  if (calcRoot) calcRoot.ownerDocument = mockDoc;
+
+  const defaultFetch = async (url, init = {}) => {
+    fetchCalls.push({ url, init });
+    return { ok: true, status: 204, json: async () => ({ ok: true }) };
+  };
+
+  const navigatorObj = {
+    doNotTrack,
+    globalPrivacyControl,
+    sendBeacon(url, data) {
+      beaconCalls.push({ url, data });
+      return true;
+    }
+  };
+
+  const mockWin = {
+    location: { hostname, pathname, search },
+    document: mockDoc,
+    navigator: navigatorObj,
+    performance: {
+      getEntriesByType(type) {
+        return type === 'navigation' ? [{ type: navigationType }] : [];
+      }
+    },
+    listeners: winListeners,
+    addEventListener(type, fn) {
+      winListeners[type] = winListeners[type] || [];
+      winListeners[type].push(fn);
+    },
+    fire(type, event = {}) {
+      for (const fn of winListeners[type] || []) fn(event);
+    },
+    dataLayer: []
+  };
+  mockWin.window = mockWin;
+
+  const flushTimers = () => {
+    const pending = [...timers.values()];
+    timers.clear();
+    for (const fn of pending) fn();
+  };
+
+  const sandbox = {
+    window: mockWin,
+    document: mockDoc,
+    navigator: navigatorObj,
+    URL,
+    URLSearchParams,
+    Blob,
+    Date,
+    Math,
+    JSON,
+    Object,
+    Array,
+    Set,
+    Number,
+    String,
+    Boolean,
+    Promise,
+    RegExp,
+    Error,
+    encodeURIComponent,
+    fetch: fetchImpl || defaultFetch,
+    setTimeout(fn) {
+      const id = nextTimerId++;
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    requestAnimationFrame() {
+      return 0;
+    },
+    __scoreEngine: { buildStudyPlan, calculateScore }
+  };
+
+  return { sandbox, window: mockWin, document: mockDoc, navigator: navigatorObj, fetchCalls, beaconCalls, createdScripts, headChildren, calcRoot, flushTimers };
+}
+
+test('analyticsTags and first-party build marker validation enforce strict payload formatting', () => {
+  assert.deepEqual(analyticsTags, {
+    ga4: 'G-8YKL96LGT4',
+    clarity: '101yeq5gear',
+    plausible: {
+      src: 'https://plausible.shipsolo.io/js/script.js',
+      domain: 'apscorecalculator.store'
+    }
+  });
+
+  assert.deepEqual(resolveBuildMarker({}), {});
+  assert.deepEqual(resolveBuildMarker({ SHIPSITE_EVENT_VERSION: 'ver_2026_05' }), { site_version_id: 'ver_2026_05' });
+  assert.deepEqual(
+    resolveBuildMarker({
+      SHIPSITE_EVENT_VERSION: 'ver_2026_05',
+      CF_PAGES_COMMIT_SHA: '052FADFF7E00BDA4CC5753ED9B1DE9407D43B8E3'
+    }),
+    { site_version_id: 'ver_2026_05' }
+  );
+  assert.deepEqual(
+    resolveBuildMarker({ CF_PAGES_COMMIT_SHA: '052FADFF7E00BDA4CC5753ED9B1DE9407D43B8E3' }),
+    { site_commit_sha: '052fadff7e00bda4cc5753ed9b1de9407d43b8e3' }
+  );
+  assert.deepEqual(
+    resolveBuildMarker({ SHIPSITE_EVENT_VERSION: 'bad version!', CF_PAGES_COMMIT_SHA: 'main' }),
+    {}
+  );
+  assert.deepEqual(
+    resolveBuildMarker({ CF_PAGES_COMMIT_SHA: '052fadff7e00' }),
+    {}
+  );
+  assert.deepEqual(sanitizeBuildMarker({ site_version_id: '../evil' }), {});
+
+  const withVersion = buildEventPayload({
+    name: 'page_view',
+    path: '/apush-score-calculator/?utm_source=chatgpt.com&secret=drop#calculator',
+    props: {
+      entrance: true,
+      referrer: 'chatgpt.com',
+      utm_source: 'chatgpt.com',
+      utm_medium: 'referral',
+      utm_campaign: 'ap2026',
+      utm_content: 'hero_cta',
+      email: 'student@example.com',
+      site_version_id: 'forged-version',
+      site_commit_sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    },
+    sid: 'should-be-dropped',
+    buildMarker: { site_version_id: 'ver_2026_05' }
+  });
+  assert.deepEqual(withVersion, {
+    name: 'page_view',
+    path: '/apush-score-calculator/',
+    props: {
+      entrance: true,
+      referrer: 'chatgpt.com',
+      utm_source: 'chatgpt.com',
+      utm_medium: 'referral',
+      utm_campaign: 'ap2026',
+      utm_content: 'hero_cta',
+      site_version_id: 'ver_2026_05'
+    },
+    sid: ''
+  });
+
+  const withoutMarker = buildEventPayload({
+    name: 'task_start',
+    path: '/apush-score-calculator/',
+    props: {
+      subject: 'apush',
+      lane: 'device',
+      site_version_id: 'forged-version',
+      site_commit_sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      probe: true
+    },
+    buildMarker: {}
+  });
+  assert.deepEqual(withoutMarker, {
+    name: 'task_start',
+    path: '/apush-score-calculator/',
+    props: {
+      subject: 'apush',
+      lane: 'device',
+      probe: 1
+    },
+    sid: ''
+  });
+
+  for (const forbidden of ['purchase', 'refund', 'paid_task', 'checkout_started', 'checkout_completed', 'checkout_expired', 'payment_failed', 'checkout_error', 'tool_start', 'result', 'upgrade_clicked', 'checkout']) {
+    assert.equal(buildEventPayload({ name: forbidden, path: '/', props: {} }), null);
+  }
+
+  assert.deepEqual(
+    buildVendorEventProps(withVersion.props),
+    {
+      utm_source: 'chatgpt.com',
+      utm_medium: 'referral',
+      utm_campaign: 'ap2026',
+      utm_content: 'hero_cta'
+    }
+  );
+});
+
+test('production hostnames load Plausible and Clarity via createElement, initialize GA4 once, and respect privacy settings', () => {
+  const prodScript = buildMeasurementClientScript({ buildMarker: { site_version_id: 'rel-2026-05' } });
+  const prod = createBrowserMock({ hostname: 'apscorecalculator.store', pathname: '/' });
+  vm.runInNewContext(prodScript, prod.sandbox);
+
+  assert.equal(prod.createdScripts.length, 2);
+  const plausibleScript = prod.createdScripts.find((el) => el.src === 'https://plausible.shipsolo.io/js/script.js');
+  const clarityScript = prod.createdScripts.find((el) => el.src === 'https://www.clarity.ms/tag/101yeq5gear');
+  const ga4DynamicScript = prod.createdScripts.find((el) => el.src.includes('googletagmanager.com'));
+  assert(plausibleScript, 'Plausible script should be created via document.createElement');
+  assert.equal(plausibleScript.getAttribute('data-domain'), 'apscorecalculator.store');
+  assert.equal(plausibleScript.defer, true);
+  assert(clarityScript, 'Clarity script should be created via document.createElement');
+  assert.equal(clarityScript.async, true);
+  assert.equal(ga4DynamicScript, undefined, 'existing GA4 loader should not be duplicated via createElement');
+
+  const ga4ConfigCalls = prod.window.dataLayer
+    .map((entry) => Array.from(entry))
+    .filter((entry) => entry[0] === 'config');
+  assert.equal(ga4ConfigCalls.length, 1);
+  assert.deepEqual(ga4ConfigCalls[0], ['config', 'G-8YKL96LGT4']);
+
+  assert.equal(prod.window.__apAnalytics.initGa4(), false);
+  assert.equal(prod.window.__apAnalytics.loadPlausible(), false);
+  assert.equal(prod.window.__apAnalytics.loadClarity(), false);
+  assert.equal(prod.createdScripts.length, 2);
+  assert.equal(
+    prod.window.dataLayer.map((entry) => Array.from(entry)).filter((entry) => entry[0] === 'config').length,
+    1
+  );
+
+  assert.equal(prod.fetchCalls.length, 1);
+  assert.equal(prod.fetchCalls[0].url, '/api/_site/events');
+  assert.equal(prod.fetchCalls[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(prod.fetchCalls[0].init.body), {
+    name: 'page_view',
+    path: '/',
+    props: { entrance: true, site_version_id: 'rel-2026-05' },
+    sid: ''
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(prod.window.__shipsiteEvents[0])).name, 'page_view');
+
+  const gtagEvents = prod.window.dataLayer.map((entry) => Array.from(entry)).filter((entry) => entry[0] === 'event');
+  assert.equal(gtagEvents.length, 1);
+  assert.equal(gtagEvents[0][1], 'page_view');
+  assert.equal('site_version_id' in gtagEvents[0][2], false);
+
+  const plausibleCalls = prod.window.plausible.q.map((entry) => Array.from(entry));
+  assert.equal(plausibleCalls.length, 1);
+  assert.equal(plausibleCalls[0][0], 'page_view');
+  assert.equal('site_version_id' in plausibleCalls[0][1].props, false);
+
+  const clarityCalls = prod.window.clarity.q.map((entry) => Array.from(entry));
+  assert.deepEqual(clarityCalls, [
+    ['event', 'page_view'],
+    ['set', 'funnel_step', 'page_view']
+  ]);
+
+  const wwwProd = createBrowserMock({
+    hostname: 'www.apscorecalculator.store',
+    pathname: '/apush-score-calculator/',
+    search: '?utm_source=chatgpt.com&utm_medium=ai&utm_campaign=ap26&utm_content=hero&ignored=1',
+    referrer: 'https://chatgpt.com/c/private-thread'
+  });
+  vm.runInNewContext(buildMeasurementClientScript({ buildMarker: {} }), wwwProd.sandbox);
+  assert.equal(wwwProd.createdScripts.length, 2);
+  assert.deepEqual(JSON.parse(wwwProd.fetchCalls[0].init.body), {
+    name: 'page_view',
+    path: '/apush-score-calculator/',
+    props: {
+      entrance: true,
+      referrer: 'chatgpt.com',
+      utm_source: 'chatgpt.com',
+      utm_medium: 'ai',
+      utm_campaign: 'ap26',
+      utm_content: 'hero'
+    },
+    sid: ''
+  });
+
+  for (const nonProdHost of ['localhost', 'preview.ap-score-calculator.pages.dev']) {
+    const preview = createBrowserMock({ hostname: nonProdHost, pathname: '/' });
+    vm.runInNewContext(buildMeasurementClientScript({ buildMarker: {} }), preview.sandbox);
+    assert.equal(preview.createdScripts.length, 0, `${nonProdHost} must not inject vendor scripts`);
+    assert.equal(preview.window.dataLayer.length, 0, `${nonProdHost} must not initialize GA4`);
+    assert.equal(preview.fetchCalls.length, 1, `${nonProdHost} must still send first-party page_view`);
+    assert.deepEqual(JSON.parse(preview.fetchCalls[0].init.body), {
+      name: 'page_view',
+      path: '/',
+      props: { entrance: true },
+      sid: ''
+    });
+  }
+
+  const dntProd = createBrowserMock({ hostname: 'apscorecalculator.store', doNotTrack: '1' });
+  vm.runInNewContext(prodScript, dntProd.sandbox);
+  assert.equal(dntProd.createdScripts.length, 0);
+  assert.equal(dntProd.window.dataLayer.length, 0);
+  assert.equal(dntProd.fetchCalls.length, 0);
+
+  const gpcProd = createBrowserMock({ hostname: 'apscorecalculator.store', globalPrivacyControl: true });
+  vm.runInNewContext(prodScript, gpcProd.sandbox);
+  assert.equal(gpcProd.createdScripts.length, 0);
+  assert.equal(gpcProd.window.dataLayer.length, 0);
+  assert.equal(gpcProd.fetchCalls.length, 0);
+
+  const reloadVisit = createBrowserMock({ hostname: 'apscorecalculator.store', navigationType: 'reload' });
+  vm.runInNewContext(buildMeasurementClientScript({ buildMarker: {} }), reloadVisit.sandbox);
+  assert.deepEqual(JSON.parse(reloadVisit.fetchCalls[0].init.body), {
+    name: 'page_view',
+    path: '/',
+    props: {},
+    sid: ''
+  });
+
+  const internalVisit = createBrowserMock({ hostname: 'apscorecalculator.store', pathname: '/apush-score-calculator/', referrer: 'https://apscorecalculator.store/' });
+  vm.runInNewContext(buildMeasurementClientScript({ buildMarker: {} }), internalVisit.sandbox);
+  assert.deepEqual(JSON.parse(internalVisit.fetchCalls[0].init.body), {
+    name: 'page_view',
+    path: '/apush-score-calculator/',
+    props: {},
+    sid: ''
+  });
+
+  const offlineProd = createBrowserMock({
+    hostname: 'apscorecalculator.store',
+    fetchImpl: () => Promise.reject(new Error('settings and api unavailable'))
+  });
+  vm.runInNewContext(prodScript, offlineProd.sandbox);
+  assert.equal(offlineProd.createdScripts.length, 2);
+  assert.equal(
+    offlineProd.window.dataLayer.map((entry) => Array.from(entry)).filter((entry) => entry[0] === 'config').length,
+    1
+  );
+  assert.equal(offlineProd.window.__shipsiteEvents.length, 1);
+});
+
+test('built HTML, CSP headers, and app.js report page_view and calculator events with first-party markers only when built', async () => {
+  const pages = sitePages({ buildMarker: {} });
+  const home = pages.find((page) => page.path === 'index.html');
+  const apush = pages.find((page) => page.path === 'apush-score-calculator/index.html');
+
+  for (const page of [home, apush]) {
+    assert.equal((page.html.match(/googletagmanager\.com\/gtag\/js\?id=G-8YKL96LGT4/g) || []).length, 1);
+    assert.match(page.html, /src="\/assets\/app\.js\?v=[a-zA-Z0-9._%-]+"/);
+  }
+  assert.match(apush.html, /data-shipsite-manual-tasks/);
+
+  const headersUrl = new URL('../dist/_headers', import.meta.url);
+  if (existsSync(headersUrl)) {
+    const headers = readFileSync(headersUrl, 'utf8');
+    assert.match(headers, /https:\/\/\*\.google-analytics\.com/);
+    assert.match(headers, /https:\/\/\*\.analytics\.google\.com/);
+    assert.match(headers, /https:\/\/\*\.googletagmanager\.com/);
+    assert.match(headers, /https:\/\/www\.google\.com/);
+    assert.match(headers, /https:\/\/\*\.clarity\.ms/);
+    assert.match(headers, /https:\/\/cloudflareinsights\.com/);
+    assert.match(headers, /https:\/\/static\.cloudflareinsights\.com/);
+    assert.match(headers, /https:\/\/plausible\.shipsolo\.io/);
+  }
+
+  const appUrl = new URL('../dist/assets/app.js', import.meta.url);
+  if (!existsSync(appUrl)) return;
+  const rawApp = readFileSync(appUrl, 'utf8');
+  const runnableApp = rawApp.replace(
+    "import { buildStudyPlan, calculateScore } from '/src/scoreEngine.js';",
+    'const { buildStudyPlan, calculateScore } = __scoreEngine;'
+  );
+  const expectedMarker = sanitizeBuildMarker(resolveBuildMarker());
+  const mock = createBrowserMock({
+    hostname: 'apscorecalculator.store',
+    pathname: '/apush-score-calculator/',
+    subjectSlug: 'apush'
+  });
+  vm.runInNewContext(runnableApp, mock.sandbox);
+  mock.flushTimers();
+
+  const sentPayloads = () => mock.fetchCalls.map((call) => JSON.parse(call.init.body));
+  assert.equal(mock.calcRoot.attrs['data-shipsite-manual-tasks'], '');
+  assert.deepEqual(sentPayloads().map((p) => p.name), ['page_view']);
+
+  const byKey = Object.fromEntries(mock.calcRoot.inputs.map((input) => [input.dataset.key, input]));
+  byKey.mcq.value = '45';
+  byKey.mcq.fire('input');
+  byKey.mcq.fire('change');
+  byKey.saq.value = '6';
+  byKey.saq.fire('input');
+  byKey.dbq.value = '5';
+  byKey.dbq.fire('input');
+  byKey.leq.value = '4';
+  byKey.leq.fire('input');
+  byKey.leq.fire('change');
+  mock.flushTimers();
+
+  const firstRunNames = sentPayloads().map((p) => p.name);
+  assert.deepEqual(firstRunNames, ['page_view', 'task_start', 'task_complete']);
+  const startPayload = sentPayloads()[1];
+  const completePayload = sentPayloads()[2];
+  assert.equal(startPayload.sid, '');
+  assert.equal(startPayload.props.subject, 'apush');
+  assert.equal(startPayload.props.lane, 'device');
+  assert.equal(completePayload.sid, '');
+  assert.equal(completePayload.props.subject, 'apush');
+  assert.equal(completePayload.props.lane, 'device');
+  assert.equal(typeof completePayload.props.ms, 'number');
+  assert.equal(completePayload.props.site_version_id, expectedMarker.site_version_id);
+  assert.equal(completePayload.props.site_commit_sha, expectedMarker.site_commit_sha);
+
+  byKey.leq.fire('change');
+  mock.flushTimers();
+  assert.equal(sentPayloads().length, 3, 'unchanged blur must not duplicate events');
+
+  byKey.mcq.value = '50';
+  byKey.mcq.fire('input');
+  mock.flushTimers();
+  assert.deepEqual(sentPayloads().map((p) => p.name), ['page_view', 'task_start', 'task_complete', 'task_start', 'task_complete']);
+
+  byKey.saq.value = '1e999';
+  byKey.saq.fire('input');
+  const errorPayload = sentPayloads().find((p) => p.name === 'task_error');
+  assert(errorPayload, 'invalid number should report task_error');
+  assert.equal(errorPayload.props.reason, 'invalid_number');
+  assert.equal(errorPayload.props.subject, 'apush');
+
+  const forged = JSON.parse(JSON.stringify(mock.window.__apTrackEvent('task_start', {
+    subject: 'apush',
+    site_version_id: 'forged-id',
+    site_commit_sha: 'ffffffffffffffffffffffffffffffffffffffff'
+  }, { skipTransport: true })));
+  assert.equal(forged.props.site_version_id, expectedMarker.site_version_id);
+  assert.equal(forged.props.site_commit_sha, expectedMarker.site_commit_sha);
+
+  const countBeforeLeave = sentPayloads().length;
+  byKey.mcq.value = '42';
+  byKey.mcq.fire('input');
+  mock.window.fire('pagehide');
+  assert.equal(sentPayloads().length, countBeforeLeave + 1);
+  assert.equal(mock.beaconCalls.length, 1);
+  const beaconPayload = JSON.parse(await mock.beaconCalls[0].data.text());
+  assert.equal(beaconPayload.name, 'task_complete');
+  assert.equal(beaconPayload.sid, '');
+  assert.equal(beaconPayload.props.subject, 'apush');
+
+  const shaScript = buildMeasurementClientScript({
+    buildMarker: { site_commit_sha: '052fadff7e00bda4cc5753ed9b1de9407d43b8e3' }
+  });
+  const shaMock = createBrowserMock({ hostname: 'apscorecalculator.store', pathname: '/' });
+  vm.runInNewContext(shaScript, shaMock.sandbox);
+  assert.deepEqual(JSON.parse(shaMock.fetchCalls[0].init.body), {
+    name: 'page_view',
+    path: '/',
+    props: { entrance: true, site_commit_sha: '052fadff7e00bda4cc5753ed9b1de9407d43b8e3' },
+    sid: ''
+  });
+});
 
 test('static site renders hub plus all nine subject pages and legal/contact pages', () => {
   const paths = sitePages().map((page) => page.path).sort();
